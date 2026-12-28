@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QLabel>
+#include <QPoint>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QWidget>
@@ -17,15 +18,29 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
 
 private slots:
     void refresh();
-    void updateAnchor();
+    void onSettingsChanged();
 
 private:
+    void applyCornerDefault();
+    void applyLayerPosition(bool initialSetup);
+    void loadCustomPos();
+    void saveCustomPos();
+
     FocusManager *m_focus;
     QLabel *m_phaseLabel = nullptr;
     QLabel *m_timeLabel = nullptr;
     QProgressBar *m_bar = nullptr;
     QPushButton *m_pauseBtn = nullptr;
+
+    bool m_hasCustomPos = false;
+    int m_posX = 20;
+    int m_posY = 56;
+    bool m_dragging = false;
+    QPoint m_dragStartLocal;
 };

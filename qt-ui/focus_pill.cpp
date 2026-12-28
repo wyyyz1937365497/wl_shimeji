@@ -3,8 +3,12 @@
 #include "theme.h"
 
 #include <LayerShellQt/Window>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -12,6 +16,7 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
     : QWidget(parent), m_focus(focus) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
+    setCursor(Qt::OpenHandCursor);
     setFixedWidth(244);
 
     auto *root = new QVBoxLayout(this);
@@ -85,48 +90,138 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
         NoctaliaTheme::SurfaceHover,
         NoctaliaTheme::Primary));
 
+    loadCustomPos();
     connect(m_focus, &FocusManager::stateChanged, this, &FocusPillWidget::refresh);
-    connect(m_focus, &FocusManager::settingsChanged, this, &FocusPillWidget::updateAnchor);
+    connect(m_focus, &FocusManager::settingsChanged, this, &FocusPillWidget::onSettingsChanged);
     refresh();
 }
 
-void FocusPillWidget::updateAnchor() {
-    const bool wasVisible = isVisible();
-    if (wasVisible) hide();
+void FocusPillWidget::loadCustomPos() {
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    m_hasCustomPos = s.value("focus/pill_has_custom_pos", false).toBool();
+    if (m_hasCustomPos) {
+        m_posX = s.value("focus/pill_custom_x", 20).toInt();
+        m_posY = s.value("focus/pill_custom_y", 56).toInt();
+    }
+}
+
+void FocusPillWidget::saveCustomPos() {
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    s.setValue("focus/pill_has_custom_pos", m_hasCustomPos);
+    s.setValue("focus/pill_custom_x", m_posX);
+    s.setValue("focus/pill_custom_y", m_posY);
+}
+
+void FocusPillWidget::applyCornerDefault() {
+    QScreen *scr = (windowHandle() && windowHandle()->screen())
+                       ? windowHandle()->screen()
+                       : QGuiApplication::primaryScreen();
+    const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
+    const int w = width() > 0 ? width() : 244;
+    const int h = height() > 0 ? height() : 96;
+    const int marginX = 20;
+    const int topClearance = 56; // Clear Noctalia topbar
+    const int bottomMargin = 24;
+
+    switch (m_focus->pillCorner()) {
+    case FocusManager::PillCorner::TopLeft:
+        m_posX = marginX;
+        m_posY = topClearance;
+        break;
+    case FocusManager::PillCorner::BottomRight:
+        m_posX = qMax(marginX, sg.width() - w - marginX);
+        m_posY = qMax(topClearance, sg.height() - h - bottomMargin);
+        break;
+    case FocusManager::PillCorner::BottomLeft:
+        m_posX = marginX;
+        m_posY = qMax(topClearance, sg.height() - h - bottomMargin);
+        break;
+    case FocusManager::PillCorner::TopRight:
+    default:
+        m_posX = qMax(marginX, sg.width() - w - marginX);
+        m_posY = topClearance;
+        break;
+    }
+}
+
+void FocusPillWidget::applyLayerPosition(bool initialSetup) {
+    QScreen *scr = (windowHandle() && windowHandle()->screen())
+                       ? windowHandle()->screen()
+                       : QGuiApplication::primaryScreen();
+    const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
+    const int w = width() > 0 ? width() : 244;
+    const int h = height() > 0 ? height() : 96;
+
+    m_posX = qBound(8, m_posX, qMax(8, sg.width() - w - 8));
+    m_posY = qBound(8, m_posY, qMax(8, sg.height() - h - 8));
 
     winId();
     if (QWindow *win = windowHandle()) {
         if (auto *lw = LayerShellQt::Window::get(win)) {
-            lw->setLayer(LayerShellQt::Window::LayerOverlay);
-            lw->setExclusiveZone(-1);
-            lw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-            lw->setActivateOnShow(false);
-            lw->setScope(QStringLiteral("wl-shimeji-focus-pill"));
-
-            LayerShellQt::Window::Anchors anchors;
-            switch (m_focus->pillCorner()) {
-            case FocusManager::PillCorner::TopLeft:
-                anchors = LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) | LayerShellQt::Window::AnchorLeft;
-                break;
-            case FocusManager::PillCorner::BottomRight:
-                anchors = LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorBottom) | LayerShellQt::Window::AnchorRight;
-                break;
-            case FocusManager::PillCorner::BottomLeft:
-                anchors = LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorBottom) | LayerShellQt::Window::AnchorLeft;
-                break;
-            case FocusManager::PillCorner::TopRight:
-            default:
-                anchors = LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) | LayerShellQt::Window::AnchorRight;
-                break;
+            if (initialSetup) {
+                lw->setLayer(LayerShellQt::Window::LayerOverlay);
+                lw->setExclusiveZone(-1);
+                lw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+                lw->setActivateOnShow(false);
+                lw->setScope(QStringLiteral("wl-shimeji-focus-pill"));
+                lw->setAnchors(
+                    LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
+                    LayerShellQt::Window::AnchorLeft);
             }
-            lw->setAnchors(anchors);
-            lw->setMargins(QMargins(20, 20, 20, 20));
+            lw->setMargins(QMargins(m_posX, m_posY, 0, 0));
+        }
+        if (!initialSetup) {
+            win->requestUpdate();
         }
     }
+}
 
-    if (wasVisible && m_focus->isActive()) {
-        show();
+void FocusPillWidget::onSettingsChanged() {
+    // Explicit corner change in ConfigWindow resets custom drag position to that corner
+    m_hasCustomPos = false;
+    saveCustomPos();
+    applyCornerDefault();
+    if (isVisible()) {
+        applyLayerPosition(false);
     }
+}
+
+void FocusPillWidget::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        m_dragging = true;
+        m_dragStartLocal = event->position().toPoint();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
+    if (m_dragging && (event->buttons() & Qt::LeftButton)) {
+        const QPoint cur = event->position().toPoint();
+        const QPoint delta = cur - m_dragStartLocal;
+        if (!delta.isNull()) {
+            m_posX += delta.x();
+            m_posY += delta.y();
+            m_hasCustomPos = true;
+            applyLayerPosition(false);
+        }
+        event->accept();
+        return;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void FocusPillWidget::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && m_dragging) {
+        m_dragging = false;
+        setCursor(Qt::OpenHandCursor);
+        saveCustomPos();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
 }
 
 void FocusPillWidget::refresh() {
@@ -155,7 +250,10 @@ void FocusPillWidget::refresh() {
 
     adjustSize();
     if (!isVisible()) {
-        updateAnchor();
+        if (!m_hasCustomPos) {
+            applyCornerDefault();
+        }
+        applyLayerPosition(true);
         show();
     }
     update();
