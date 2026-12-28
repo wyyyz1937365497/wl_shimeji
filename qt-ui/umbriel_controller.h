@@ -50,6 +50,7 @@ public:
     const ActiveWindowInfo &currentWindow() const { return m_currentWin; }
 
 public slots:
+    void noteMascotSeen(uint32_t mascotId);
     void onMascotImpact(uint32_t mascotId, const QString &surface, double speed,
                         int x, int topY, int screenW, int screenH);
     void testEffectPulse();
@@ -57,9 +58,10 @@ public slots:
     void restoreUmbrielDefaults();
 
 signals:
-    void toastRequested(const QString &text, ToastKind kind, int durationMs,
+    void toastRequested(uint32_t mascotId, const QString &text, ToastKind kind, int durationMs,
                         bool showPauseBtn, int anchorX, int topY, int screenW, int screenH);
-    void hideToastRequested();
+    void hideToastRequested(uint32_t mascotId);
+    void hideAllToastsRequested();
     void activeWindowChanged(const ActiveWindowInfo &win);
 
 private slots:
@@ -82,6 +84,8 @@ private:
     QProcess *m_pollProc = nullptr;
 
     ActiveWindowInfo m_currentWin;
+    bool m_hasPrimaryMascot = false;
+    uint32_t m_primaryMascotId = 0;
     bool m_inDistraction = false;
     bool m_inCodingCompanion = false;
     bool m_borderOverridden = false;

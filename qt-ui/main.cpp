@@ -10,6 +10,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QHash>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -91,8 +92,25 @@ int main(int argc, char *argv[]) {
     UmbrielController umbriel(&focus);
     BubbleMenuWidget menu(&focus);
     FocusPillWidget pill(&focus);
-    PetToastBubble toast;
+    QHash<uint32_t, PetToastBubble *> toasts;
     ConfigWindow configWin(&focus, &umbriel);
+
+    auto getOrCreateToast = [&](uint32_t mascotId) -> PetToastBubble * {
+        if (auto *existing = toasts.value(mascotId, nullptr)) {
+            return existing;
+        }
+        auto *b = new PetToastBubble(mascotId);
+        QObject::connect(b, &PetToastBubble::pauseFocusRequested, &focus, &FocusManager::togglePause);
+        QObject::connect(b, &PetToastBubble::dismissedByUser, &umbriel, &UmbrielController::dismissDistractionAlert);
+        toasts.insert(mascotId, b);
+        return b;
+    };
+
+    auto hideAllToasts = [&]() {
+        for (auto *b : std::as_const(toasts)) {
+            if (b) b->hideToast();
+        }
+    };
 
     auto openSettings = [&]() {
         configWin.reloadAll();
@@ -108,14 +126,21 @@ int main(int argc, char *argv[]) {
     });
     QObject::connect(&menu, &BubbleMenuWidget::stopAllRequested, [&]() {
         menu.hide();
-        toast.hideToast();
+        hideAllToasts();
         umbriel.restoreUmbrielDefaults();
         ShimejiBridge::stopOverlay();
     });
-    QObject::connect(&umbriel, &UmbrielController::toastRequested, &toast, &PetToastBubble::showToast);
-    QObject::connect(&umbriel, &UmbrielController::hideToastRequested, &toast, &PetToastBubble::hideToast);
-    QObject::connect(&toast, &PetToastBubble::pauseFocusRequested, &focus, &FocusManager::togglePause);
-    QObject::connect(&toast, &PetToastBubble::dismissedByUser, &umbriel, &UmbrielController::dismissDistractionAlert);
+    QObject::connect(&umbriel, &UmbrielController::toastRequested,
+                     [&](uint32_t mascotId, const QString &text, UmbrielController::ToastKind kind,
+                         int durationMs, bool showPauseBtn, int anchorX, int topY, int screenW, int screenH) {
+        getOrCreateToast(mascotId)->showToast(text, kind, durationMs, showPauseBtn, anchorX, topY, screenW, screenH);
+    });
+    QObject::connect(&umbriel, &UmbrielController::hideToastRequested, [&](uint32_t mascotId) {
+        if (auto *b = toasts.value(mascotId, nullptr)) {
+            b->hideToast();
+        }
+    });
+    QObject::connect(&umbriel, &UmbrielController::hideAllToastsRequested, hideAllToasts);
 
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         auto *tray = new QSystemTrayIcon(makeTrayIcon(), &app);
@@ -159,6 +184,7 @@ int main(int argc, char *argv[]) {
 
                     if (ev == "right_click") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        umbriel.noteMascotSeen(id);
                         const int topY = obj.contains("top_y")
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
@@ -171,6 +197,7 @@ int main(int argc, char *argv[]) {
                             obj.value("screen_h").toInt(1080));
                     } else if (ev == "mascot_move") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        umbriel.noteMascotSeen(id);
                         const int topY = obj.contains("top_y")
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
@@ -178,7 +205,9 @@ int main(int argc, char *argv[]) {
                         const int sw = obj.value("screen_w").toInt(1920);
                         const int sh = obj.value("screen_h").toInt(1080);
                         menu.followMascot(id, mx, topY, sw, sh);
-                        toast.followMascot(mx, topY, sw, sh);
+                        if (auto *b = toasts.value(id, nullptr)) {
+                            b->followMascot(id, mx, topY, sw, sh);
+                        }
                     } else if (ev == "impact") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
                         const int topY = obj.contains("top_y")
@@ -212,6 +241,8 @@ int main(int argc, char *argv[]) {
     }
 
     int ret = app.exec();
+    qDeleteAll(toasts);
+    toasts.clear();
     umbriel.restoreUmbrielDefaults();
     if (sockFd >= 0) {
         close(sockFd);

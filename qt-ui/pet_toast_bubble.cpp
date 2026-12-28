@@ -8,7 +8,8 @@
 #include <QVBoxLayout>
 #include <QWindow>
 
-PetToastBubble::PetToastBubble(QWidget *parent) : QWidget(parent) {
+PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
+    : QWidget(parent), m_mascotId(mascotId) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setMaximumWidth(310);
@@ -162,8 +163,8 @@ void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind
     }
 }
 
-void PetToastBubble::followMascot(int anchorX, int topY, int screenW, int screenH) {
-    if (!isVisible()) return;
+void PetToastBubble::followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH) {
+    if (!isVisible() || mascotId != m_mascotId) return;
     positionLayer(anchorX, topY, screenW, screenH, false);
 }
 

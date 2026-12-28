@@ -10,13 +10,14 @@
 class PetToastBubble : public QWidget {
     Q_OBJECT
 public:
-    explicit PetToastBubble(QWidget *parent = nullptr);
+    explicit PetToastBubble(uint32_t mascotId, QWidget *parent = nullptr);
+    uint32_t mascotId() const { return m_mascotId; }
 
 public slots:
     void showToast(const QString &text, UmbrielController::ToastKind kind,
                    int durationMs, bool showPauseBtn,
                    int anchorX, int topY, int screenW, int screenH);
-    void followMascot(int anchorX, int topY, int screenW, int screenH);
+    void followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH);
     void hideToast();
 
 signals:
@@ -36,6 +37,7 @@ private:
     QTimer m_autoHideTimer;
 
     UmbrielController::ToastKind m_kind = UmbrielController::ToastKind::Info;
+    uint32_t m_mascotId = 0;
     bool m_arrowAtBottom = true;
     int m_lastLeft = -1;
     int m_lastTop = -1;

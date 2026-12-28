@@ -240,6 +240,7 @@ struct environment_subsurface {
   int32_t width, height;
   int32_t offset_x, offset_y;
   int32_t drag_offset_x, drag_offset_y;
+  uint64_t last_move_notify_ms;
 
   struct {
     float new_x, new_y;
@@ -1391,11 +1392,10 @@ static void mascot_notify_qt_move(environment_subsurface_t *surface,
                                   int32_t dx, int32_t dy, bool force) {
   if (!surface || !surface->mascot || !surface->env)
     return;
-  static uint64_t last_sent_ms = 0;
   uint64_t now = env_monotonic_ms();
-  if (!force && (now - last_sent_ms) < 12)
+  if (!force && (now - surface->last_move_notify_ms) < 12)
     return;
-  last_sent_ms = now;
+  surface->last_move_notify_ms = now;
 
   char payload[256];
   int32_t top_y = env_subsurface_top_y(surface, dy);
@@ -4736,6 +4736,7 @@ void environment_poll_qt_commands(environment_t *env) {
     buf[n] = '\0';
 
     int active = 0, x = 0, y = 0, w = 0, h = 0;
+    unsigned int target_id = 0;
     char beh_name[128] = {0};
 
     if (sscanf(buf, "ACTIVE_WINDOW %d %d %d %d %d", &active, &x, &y, &w, &h) == 5) {
@@ -4746,6 +4747,34 @@ void environment_poll_qt_commands(environment_t *env) {
           .width = w,
           .height = h};
       environment_set_active_ie(active != 0, box);
+    } else if (sscanf(buf, "PERCH_ID %u %d %d %127s", &target_id, &x, &y, beh_name) == 4) {
+      pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+      struct mascot *chosen = NULL;
+      for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {
+        struct mascot *mascot = list_get(env->mascot_manager.referenced_mascots, i);
+        if (!mascot || mascot->dragged)
+          continue;
+        if (mascot->id == target_id) {
+          chosen = mascot;
+          break;
+        }
+        if (!chosen)
+          chosen = mascot;
+      }
+      if (chosen) {
+        pthread_scoped_lock(tick_lock, &chosen->tick_lock);
+        const struct mascot_behavior *beh =
+            mascot_prototype_behavior_by_name(chosen->prototype, beh_name);
+        if (!beh)
+          beh = mascot_prototype_behavior_by_name(chosen->prototype, "Stand");
+        if (beh) {
+          chosen->X->value.i = x;
+          chosen->Y->value.i = yconv(env, y);
+          environment_subsurface_set_position(chosen->subsurface, x, y);
+          mascot_set_behavior(chosen, beh);
+          mascot_notify_qt_move(chosen->subsurface, x, y, true);
+        }
+      }
     } else if (sscanf(buf, "PERCH %d %d %127s", &x, &y, beh_name) == 3) {
       pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
       for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {

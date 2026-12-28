@@ -174,10 +174,17 @@ void UmbrielController::testEffectPulse() {
     }
 }
 
+void UmbrielController::noteMascotSeen(uint32_t mascotId) {
+    if (!m_hasPrimaryMascot) {
+        m_hasPrimaryMascot = true;
+        m_primaryMascotId = mascotId;
+    }
+}
+
 void UmbrielController::dismissDistractionAlert() {
     m_inDistraction = false;
     m_lastAlertApp.clear();
-    emit hideToastRequested();
+    emit hideToastRequested(m_primaryMascotId);
     if (!m_pulseRestoreTimer.isActive()) {
         restoreUmbrielDefaults();
     }
@@ -270,7 +277,11 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
             // Perch right at the top edge of the distraction window to stare at the user
             const int perchX = qBound(130, m_currentWin.rect.center().x(), screen.width() - 130);
             const int perchY = qBound(165, m_currentWin.rect.top() + 132, screen.height() - 90);
-            sendShimejiCmd(QStringLiteral("PERCH %1 %2 Watch").arg(perchX).arg(perchY).toUtf8());
+            sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Watch")
+                               .arg(m_primaryMascotId)
+                               .arg(perchX)
+                               .arg(perchY)
+                               .toUtf8());
 
             if (m_effectsEnabled && m_phaseEffect) {
                 applyUmbrielBorder("#f28b9fff", 4);
@@ -278,6 +289,7 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
 
             const QString displayApp = m_currentWin.appId.isEmpty() ? m_currentWin.title : m_currentWin.appId;
             emit toastRequested(
+                m_primaryMascotId,
                 QStringLiteral("👀 抓到摸鱼啦！当前「%1」\n距休息还有 %2，快回去专注学习~")
                     .arg(displayApp, m_focus->formattedTime()),
                 ToastKind::Warning,
@@ -301,8 +313,13 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
         if (inStudy) {
             const int cx = qBound(160, m_currentWin.rect.right() - 110, screen.width() - 160);
             const int cy = qBound(160, m_currentWin.rect.bottom() - 8, screen.height() - 12);
-            sendShimejiCmd(QStringLiteral("PERCH %1 %2 Companion").arg(cx).arg(cy).toUtf8());
+            sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Companion")
+                               .arg(m_primaryMascotId)
+                               .arg(cx)
+                               .arg(cy)
+                               .toUtf8());
             emit toastRequested(
+                m_primaryMascotId,
                 QStringLiteral("✨ 欢迎回到学习！继续保持专注~"),
                 ToastKind::Celebration, 2800, false,
                 cx, cy - 130, screen.width(), screen.height());
@@ -310,7 +327,7 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
                 pulseBorder("#a8e6b8ff", 3, 550);
             }
         } else {
-            emit hideToastRequested();
+            emit hideToastRequested(m_primaryMascotId);
         }
         return;
     }
@@ -326,11 +343,16 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
 
                 const int cornerX = qBound(120, m_currentWin.rect.right() - 95, screen.width() - 100);
                 const int cornerY = qBound(180, m_currentWin.rect.bottom() - 6, screen.height() - 10);
-                sendShimejiCmd(QStringLiteral("PERCH %1 %2 Companion").arg(cornerX).arg(cornerY).toUtf8());
+                sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Companion")
+                                   .arg(m_primaryMascotId)
+                                   .arg(cornerX)
+                                   .arg(cornerY)
+                                   .toUtf8());
 
                 if (!m_codingToastCooldown.isValid() || m_codingToastCooldown.elapsed() > 90000) {
                     m_codingToastCooldown.start();
                     emit toastRequested(
+                        m_primaryMascotId,
                         QStringLiteral("💻 写代码辛苦啦，我在角落安静陪你~"),
                         ToastKind::Info, 2800, false,
                         cornerX, cornerY - 130, screen.width(), screen.height());
@@ -364,6 +386,7 @@ void UmbrielController::onFocusStateChanged() {
             pulseBorder("#a8e6b8ff", 4, 1000);
         }
         emit toastRequested(
+            m_primaryMascotId,
             QStringLiteral("☕ 休息时间到！出来撒欢啦，你也活动一下吧~"),
             ToastKind::Celebration, 4200, false,
             screen.width() - 220, screen.height() - 160, screen.width(), screen.height());
@@ -377,18 +400,19 @@ void UmbrielController::onFocusStateChanged() {
     }
 }
 
-void UmbrielController::onMascotImpact(uint32_t, const QString &surface, double speed,
+void UmbrielController::onMascotImpact(uint32_t mascotId, const QString &surface, double speed,
                                        int x, int topY, int screenW, int screenH) {
+    noteMascotSeen(mascotId);
     if (m_effectsEnabled && m_impactEffect) {
         const QString color = (speed > 26.0) ? QStringLiteral("#f28b9fff") : QStringLiteral("#d6b4fcff");
         const int width = (speed > 24.0) ? 5 : 4;
         pulseBorder(color, width, 280);
     }
 
-    if (!m_inDistraction && speed > 17.0) {
+    if ((!m_inDistraction || mascotId != m_primaryMascotId) && speed > 17.0) {
         const QString msg = (surface == "floor")
                                 ? QStringLiteral("💫 哎哟！摔了一跤~")
                                 : QStringLiteral("💫 咚！撞到边缘好晕~");
-        emit toastRequested(msg, ToastKind::Impact, 1500, false, x, topY, screenW, screenH);
+        emit toastRequested(mascotId, msg, ToastKind::Impact, 1500, false, x, topY, screenW, screenH);
     }
 }
