@@ -16,8 +16,10 @@ public:
 public slots:
     void showToast(const QString &text, UmbrielController::ToastKind kind,
                    int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
+                   const QString &outputName, int outX, int outY,
                    int anchorX, int topY, int screenW, int screenH);
-    void followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH);
+    void followMascot(uint32_t mascotId, const QString &outputName, int outX, int outY,
+                      int anchorX, int topY, int screenW, int screenH);
     void hideToast();
 
 signals:
@@ -30,7 +32,8 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
-    void positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow);
+    void positionLayer(const QString &outputName, int outX, int outY,
+                       int anchorX, int topY, int screenW, int screenH, bool initialShow);
 
     QLabel *m_label = nullptr;
     QWidget *m_btnRow = nullptr;
@@ -42,6 +45,7 @@ private:
 
     UmbrielController::ToastKind m_kind = UmbrielController::ToastKind::Info;
     uint32_t m_mascotId = 0;
+    QScreen *m_currentScreen = nullptr;
     bool m_arrowAtBottom = true;
     int m_lastLeft = -1;
     int m_lastTop = -1;

@@ -164,10 +164,11 @@ int main(int argc, char *argv[]) {
     QObject::connect(&umbriel, &UmbrielController::toastRequested,
                      [&](uint32_t mascotId, const QString &text, UmbrielController::ToastKind kind,
                          int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
+                         const QString &outputName, int outX, int outY,
                          int anchorX, int topY, int screenW, int screenH) {
         getOrCreateToast(mascotId)->showToast(
             text, kind, durationMs, showPauseBtn, showKickBtn, showRestoreSplitBtn,
-            anchorX, topY, screenW, screenH);
+            outputName, outX, outY, anchorX, topY, screenW, screenH);
     });
     QObject::connect(&umbriel, &UmbrielController::hideToastRequested, [&](uint32_t mascotId) {
         if (auto *b = toasts.value(mascotId, nullptr)) {
@@ -216,31 +217,36 @@ int main(int argc, char *argv[]) {
                     const QJsonObject obj = doc.object();
                     const QString ev = obj.value("event").toString();
 
+                    const QString outName = obj.value("output").toString();
+                    const int outX = obj.value("out_x").toInt(0);
+                    const int outY = obj.value("out_y").toInt(0);
+
                     if (ev == "right_click") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
-                        umbriel.noteMascotSeen(id);
+                        umbriel.noteMascotSeen(id, outName, outX, outY);
                         const int topY = obj.contains("top_y")
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
                         menu.toggleOrShowAt(
                             id,
                             obj.value("prototype").toString("PixelCat"),
+                            outName, outX, outY,
                             obj.value("x").toInt(960),
                             topY,
                             obj.value("screen_w").toInt(1920),
                             obj.value("screen_h").toInt(1080));
                     } else if (ev == "mascot_move") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
-                        umbriel.noteMascotSeen(id);
+                        umbriel.noteMascotSeen(id, outName, outX, outY);
                         const int topY = obj.contains("top_y")
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
                         const int mx = obj.value("x").toInt(960);
                         const int sw = obj.value("screen_w").toInt(1920);
                         const int sh = obj.value("screen_h").toInt(1080);
-                        menu.followMascot(id, mx, topY, sw, sh);
+                        menu.followMascot(id, outName, outX, outY, mx, topY, sw, sh);
                         if (auto *b = toasts.value(id, nullptr)) {
-                            b->followMascot(id, mx, topY, sw, sh);
+                            b->followMascot(id, outName, outX, outY, mx, topY, sw, sh);
                         }
                     } else if (ev == "impact") {
                         const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
@@ -251,6 +257,7 @@ int main(int argc, char *argv[]) {
                             id,
                             obj.value("surface").toString("edge"),
                             obj.value("speed").toDouble(0.0),
+                            outName, outX, outY,
                             obj.value("x").toInt(960),
                             topY,
                             obj.value("screen_w").toInt(1920),
@@ -261,7 +268,7 @@ int main(int argc, char *argv[]) {
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
                         umbriel.onMascotDodged(
-                            id,
+                            id, outName, outX, outY,
                             obj.value("x").toInt(960),
                             topY,
                             obj.value("screen_w").toInt(1920),
@@ -282,7 +289,7 @@ int main(int argc, char *argv[]) {
         QString arg = QString::fromUtf8(argv[1]);
         if (arg == "--settings") openSettings();
         else if (arg == "--focus") focus.startStudy();
-        else if (arg == "--menu") menu.toggleOrShowAt(0, "PixelCat", 960, 480, 1920, 1080);
+        else if (arg == "--menu") menu.toggleOrShowAt(0, "PixelCat", {}, 0, 0, 960, 480, 1920, 1080);
     }
 
     int ret = app.exec();

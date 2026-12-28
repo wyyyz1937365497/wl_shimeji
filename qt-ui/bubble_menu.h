@@ -13,8 +13,10 @@ public:
     explicit BubbleMenuWidget(FocusManager *focus, MediaController *media, QWidget *parent = nullptr);
 
     void toggleOrShowAt(uint32_t mascotId, const QString &prototypeName,
+                        const QString &outputName, int outX, int outY,
                         int anchorX, int topY, int screenW, int screenH);
-    void followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH);
+    void followMascot(uint32_t mascotId, const QString &outputName, int outX, int outY,
+                      int anchorX, int topY, int screenW, int screenH);
 
 signals:
     void openSettingsRequested();
@@ -36,12 +38,14 @@ private slots:
     void refreshMediaUi();
 
 private:
-    void positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow);
+    void positionLayer(const QString &outputName, int outX, int outY,
+                       int anchorX, int topY, int screenW, int screenH, bool initialShow);
 
     FocusManager *m_focus;
     MediaController *m_media;
     uint32_t m_mascotId = 0;
     QString m_currentProto = "PixelCat";
+    QScreen *m_currentScreen = nullptr;
     bool m_arrowAtBottom = true;
     int m_lastLeft = -1;
     int m_lastTop = -1;

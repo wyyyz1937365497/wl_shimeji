@@ -119,10 +119,24 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
     connect(&m_autoHideTimer, &QTimer::timeout, this, &QWidget::hide);
 }
 
-void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow) {
+void PetToastBubble::positionLayer(const QString &outputName, int outX, int outY,
+                                   int anchorX, int topY, int screenW, int screenH, bool initialShow) {
+    QScreen *targetScreen = NoctaliaTheme::resolveScreen(outputName, outX, outY, anchorX, topY);
+    if (targetScreen) {
+        const QSize sg = targetScreen->geometry().size();
+        if (sg.width() > 0) screenW = sg.width();
+        if (sg.height() > 0) screenH = sg.height();
+    }
     if (screenW <= 0) screenW = 1920;
     if (screenH <= 0) screenH = 1080;
 
+    const bool screenChanged = (!initialShow && targetScreen != m_currentScreen);
+    if (screenChanged && isVisible()) {
+        hide();
+        initialShow = true;
+    }
+
+    adjustSize();
     const int w = width();
     const int h = height();
 
@@ -132,9 +146,10 @@ void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int scree
     bool arrowBottom = true;
     int top = topY - h - 8;
     if (top < 12) {
-        top = qMin(topY + 146, qMax(12, screenH - h - 12));
+        top = topY + 146;
         arrowBottom = false;
     }
+    top = qBound(12, top, qMax(12, screenH - h - 16));
 
     if (!initialShow && left == m_lastLeft && top == m_lastTop && arrowBottom == m_arrowAtBottom) {
         return;
@@ -144,11 +159,19 @@ void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int scree
     m_arrowAtBottom = arrowBottom;
     m_lastLeft = left;
     m_lastTop = top;
+    m_currentScreen = targetScreen;
 
     winId();
     if (QWindow *win = windowHandle()) {
+        if (targetScreen) {
+            win->setScreen(targetScreen);
+        }
         if (auto *lw = LayerShellQt::Window::get(win)) {
             if (initialShow) {
+                lw->setWantsToBeOnActiveScreen(false);
+                if (targetScreen) {
+                    lw->setScreen(targetScreen);
+                }
                 lw->setLayer(LayerShellQt::Window::LayerOverlay);
                 lw->setAnchors(
                     LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
@@ -165,13 +188,17 @@ void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int scree
         }
     }
 
-    if (arrowChanged) {
+    if (screenChanged) {
+        show();
+    }
+    if (arrowChanged || screenChanged) {
         update();
     }
 }
 
 void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind kind,
                                int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
+                               const QString &outputName, int outX, int outY,
                                int anchorX, int topY, int screenW, int screenH) {
     m_autoHideTimer.stop();
     m_kind = kind;
@@ -191,10 +218,10 @@ void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind
     if (!alreadyVisible) {
         m_lastLeft = -1;
         m_lastTop = -1;
-        positionLayer(anchorX, topY, screenW, screenH, true);
+        positionLayer(outputName, outX, outY, anchorX, topY, screenW, screenH, true);
         show();
     } else {
-        positionLayer(anchorX, topY, screenW, screenH, false);
+        positionLayer(outputName, outX, outY, anchorX, topY, screenW, screenH, false);
     }
     update();
 
@@ -203,9 +230,10 @@ void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind
     }
 }
 
-void PetToastBubble::followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH) {
+void PetToastBubble::followMascot(uint32_t mascotId, const QString &outputName, int outX, int outY,
+                                  int anchorX, int topY, int screenW, int screenH) {
     if (!isVisible() || mascotId != m_mascotId) return;
-    positionLayer(anchorX, topY, screenW, screenH, false);
+    positionLayer(outputName, outX, outY, anchorX, topY, screenW, screenH, false);
 }
 
 void PetToastBubble::hideToast() {

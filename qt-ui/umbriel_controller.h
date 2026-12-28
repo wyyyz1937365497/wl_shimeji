@@ -73,10 +73,12 @@ public:
     bool hasVerticalSeam() const { return m_hasVerticalSeam; }
 
 public slots:
-    void noteMascotSeen(uint32_t mascotId);
+    void noteMascotSeen(uint32_t mascotId, const QString &outputName = {}, int outX = 0, int outY = 0);
     void onMascotImpact(uint32_t mascotId, const QString &surface, double speed,
+                        const QString &outputName, int outX, int outY,
                         int x, int topY, int screenW, int screenH);
-    void onMascotDodged(uint32_t mascotId, int x, int topY, int screenW, int screenH);
+    void onMascotDodged(uint32_t mascotId, const QString &outputName, int outX, int outY,
+                        int x, int topY, int screenW, int screenH);
     void testEffectPulse();
     void dismissDistractionAlert();
     void kickFocusedToScratchpad();
@@ -90,6 +92,7 @@ public slots:
 signals:
     void toastRequested(uint32_t mascotId, const QString &text, ToastKind kind, int durationMs,
                         bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
+                        const QString &outputName, int outX, int outY,
                         int anchorX, int topY, int screenW, int screenH);
     void hideToastRequested(uint32_t mascotId);
     void hideAllToastsRequested();
@@ -130,6 +133,9 @@ private:
 
     bool m_hasPrimaryMascot = false;
     uint32_t m_primaryMascotId = 0;
+    QString m_primaryOutput;
+    int m_primaryOutX = 0;
+    int m_primaryOutY = 0;
     bool m_inDistraction = false;
     bool m_inCodingCompanion = false;
     bool m_borderOverridden = false;

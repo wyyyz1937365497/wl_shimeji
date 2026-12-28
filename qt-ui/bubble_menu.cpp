@@ -17,11 +17,11 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setFocusPolicy(Qt::StrongFocus);
-    setFixedWidth(300);
+    setFixedWidth(316);
 
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(16, 14, 16, 22);
-    outer->setSpacing(8);
+    outer->setContentsMargins(14, 12, 14, 18);
+    outer->setSpacing(7);
 
     // Header row
     auto *headerRow = new QHBoxLayout();
@@ -119,16 +119,16 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
         return btn;
     };
 
-    // Quick tiling / utility grid (2x3)
+    // Quick tiling / utility grid (3 columns x 2 rows -> compact vertical height)
     auto *grid = new QGridLayout();
-    grid->setSpacing(6);
+    grid->setSpacing(5);
 
     auto *shotWinBtn = makeBtn(QStringLiteral("📷 截当前窗"));
     auto *shotRegBtn = makeBtn(QStringLiteral("✂ 区域截图"));
-    auto *noteBtn    = makeBtn(QStringLiteral("📌 窗口便签"));
-    auto *kickBtn    = makeBtn(QStringLiteral("🥾 踢暂存区"));
-    auto *seamBtn    = makeBtn(QStringLiteral("🧱 爬分屏缝"));
-    auto *splitBtn   = makeBtn(QStringLiteral("👐 推分屏线"));
+    auto *noteBtn    = makeBtn(QStringLiteral("📌 便签"));
+    auto *kickBtn    = makeBtn(QStringLiteral("🥾 踢暂存"));
+    auto *seamBtn    = makeBtn(QStringLiteral("🧱 爬缝"));
+    auto *splitBtn   = makeBtn(QStringLiteral("👐 推分屏"));
 
     connect(shotWinBtn, &QPushButton::clicked, this, [this]() { hide(); emit screenshotWindowRequested(); });
     connect(shotRegBtn, &QPushButton::clicked, this, [this]() { hide(); emit screenshotRegionRequested(); });
@@ -139,10 +139,10 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
 
     grid->addWidget(shotWinBtn, 0, 0);
     grid->addWidget(shotRegBtn, 0, 1);
-    grid->addWidget(noteBtn,    1, 0);
-    grid->addWidget(kickBtn,    1, 1);
-    grid->addWidget(seamBtn,    2, 0);
-    grid->addWidget(splitBtn,   2, 1);
+    grid->addWidget(noteBtn,    0, 2);
+    grid->addWidget(kickBtn,    1, 0);
+    grid->addWidget(seamBtn,    1, 1);
+    grid->addWidget(splitBtn,   1, 2);
     outer->addLayout(grid);
 
     // Core actions
@@ -293,11 +293,26 @@ void BubbleMenuWidget::refreshFocusUi() {
     adjustSize();
 }
 
-void BubbleMenuWidget::positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow) {
-    const int w = width();
-    const int h = height();
+void BubbleMenuWidget::positionLayer(const QString &outputName, int outX, int outY,
+                                     int anchorX, int topY, int screenW, int screenH, bool initialShow) {
+    QScreen *targetScreen = NoctaliaTheme::resolveScreen(outputName, outX, outY, anchorX, topY);
+    if (targetScreen) {
+        const QSize sg = targetScreen->geometry().size();
+        if (sg.width() > 0) screenW = sg.width();
+        if (sg.height() > 0) screenH = sg.height();
+    }
     if (screenW <= 0) screenW = 1920;
     if (screenH <= 0) screenH = 1080;
+
+    const bool screenChanged = (!initialShow && targetScreen != m_currentScreen);
+    if (screenChanged && isVisible()) {
+        hide();
+        initialShow = true;
+    }
+
+    adjustSize();
+    const int w = width();
+    const int h = height();
 
     int left = anchorX - w / 2;
     left = qBound(12, left, qMax(12, screenW - w - 12));
@@ -305,9 +320,11 @@ void BubbleMenuWidget::positionLayer(int anchorX, int topY, int screenW, int scr
     bool arrowBottom = true;
     int top = topY - h - 10;
     if (top < 12) {
-        top = qMin(topY + 150, qMax(12, screenH - h - 12));
+        top = topY + 146;
         arrowBottom = false;
     }
+    // Always clamp inside the actual target monitor height so menu is never clipped
+    top = qBound(12, top, qMax(12, screenH - h - 16));
 
     if (!initialShow && left == m_lastLeft && top == m_lastTop && arrowBottom == m_arrowAtBottom) {
         return;
@@ -317,11 +334,19 @@ void BubbleMenuWidget::positionLayer(int anchorX, int topY, int screenW, int scr
     m_arrowAtBottom = arrowBottom;
     m_lastLeft = left;
     m_lastTop = top;
+    m_currentScreen = targetScreen;
 
     winId();
     if (QWindow *win = windowHandle()) {
+        if (targetScreen) {
+            win->setScreen(targetScreen);
+        }
         if (auto *layerWin = LayerShellQt::Window::get(win)) {
             if (initialShow) {
+                layerWin->setWantsToBeOnActiveScreen(false);
+                if (targetScreen) {
+                    layerWin->setScreen(targetScreen);
+                }
                 layerWin->setLayer(LayerShellQt::Window::LayerOverlay);
                 layerWin->setAnchors(
                     LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
@@ -339,12 +364,16 @@ void BubbleMenuWidget::positionLayer(int anchorX, int topY, int screenW, int scr
         }
     }
 
-    if (arrowChanged) {
+    if (screenChanged) {
+        show();
+    }
+    if (arrowChanged || screenChanged) {
         update();
     }
 }
 
 void BubbleMenuWidget::toggleOrShowAt(uint32_t mascotId, const QString &prototypeName,
+                                      const QString &outputName, int outX, int outY,
                                       int anchorX, int topY, int screenW, int screenH) {
     if (isVisible() && m_mascotId == mascotId) {
         hide();
@@ -366,16 +395,17 @@ void BubbleMenuWidget::toggleOrShowAt(uint32_t mascotId, const QString &prototyp
 
     m_lastLeft = -1;
     m_lastTop = -1;
-    positionLayer(anchorX, topY, screenW, screenH, true);
+    positionLayer(outputName, outX, outY, anchorX, topY, screenW, screenH, true);
     show();
     update();
 }
 
-void BubbleMenuWidget::followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH) {
+void BubbleMenuWidget::followMascot(uint32_t mascotId, const QString &outputName, int outX, int outY,
+                                    int anchorX, int topY, int screenW, int screenH) {
     if (!isVisible() || m_mascotId != mascotId) {
         return;
     }
-    positionLayer(anchorX, topY, screenW, screenH, false);
+    positionLayer(outputName, outX, outY, anchorX, topY, screenW, screenH, false);
 }
 
 void BubbleMenuWidget::paintEvent(QPaintEvent *) {

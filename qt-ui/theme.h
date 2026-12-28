@@ -1,9 +1,36 @@
 #pragma once
 
 #include <QColor>
+#include <QGuiApplication>
+#include <QPoint>
+#include <QScreen>
 #include <QString>
 
 namespace NoctaliaTheme {
+
+inline QScreen *resolveScreen(const QString &outputName, int outX = 0, int outY = 0,
+                              int localX = 0, int localY = 0) {
+    const auto screens = QGuiApplication::screens();
+    if (!outputName.isEmpty()) {
+        for (QScreen *s : screens) {
+            if (s && s->name() == outputName) {
+                return s;
+            }
+        }
+    }
+    const QPoint gp(outX + localX, outY + localY);
+    for (QScreen *s : screens) {
+        if (s && s->geometry().contains(gp)) {
+            return s;
+        }
+    }
+    for (QScreen *s : screens) {
+        if (s && s->geometry().topLeft() == QPoint(outX, outY)) {
+            return s;
+        }
+    }
+    return QGuiApplication::primaryScreen();
+}
 
 // Noctalia Shell (M3 Fruit Salad Dark) palette
 inline constexpr const char *Bg               = "#130f14";

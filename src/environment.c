@@ -1379,6 +1379,13 @@ static int32_t env_subsurface_top_y(environment_subsurface_t *surface, int32_t d
   return dy + (int32_t)((float)anchor_y / scale);
 }
 
+static const char *env_qt_output_name(environment_t *env) {
+  if (!env)
+    return "";
+  const char *name = env->xdg_output_done ? env->xdg_output_name : env->output.name;
+  return name ? name : "";
+}
+
 static void mascot_notify_qt_right_click(struct mascot *mascot,
                                          environment_t *env,
                                          int32_t x, int32_t y) {
@@ -1389,14 +1396,16 @@ static void mascot_notify_qt_right_click(struct mascot *mascot,
   uint32_t mascot_id = mascot ? mascot->id : 0;
   int32_t sw = env ? environment_screen_width(env) : 1920;
   int32_t sh = env ? environment_screen_height(env) : 1080;
+  int32_t ox = env ? env->global_geometry.x : 0;
+  int32_t oy = env ? env->global_geometry.y : 0;
   int32_t mx = (mascot && mascot->subsurface) ? mascot->subsurface->x : x;
   int32_t top_y = (mascot && mascot->subsurface)
                       ? env_subsurface_top_y(mascot->subsurface, mascot->subsurface->y)
                       : y;
   int len = snprintf(
       payload, sizeof(payload),
-      "{\"event\":\"right_click\",\"mascot_id\":%u,\"prototype\":\"%s\",\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
-      mascot_id, proto_name, mx, y, top_y, sw, sh);
+      "{\"event\":\"right_click\",\"mascot_id\":%u,\"prototype\":\"%s\",\"output\":\"%s\",\"out_x\":%d,\"out_y\":%d,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot_id, proto_name, env_qt_output_name(env), ox, oy, mx, y, top_y, sw, sh);
   if (len > 0) {
     env_send_qt_ipc(payload, (size_t)len);
   }
@@ -1411,14 +1420,16 @@ static void mascot_notify_qt_move(environment_subsurface_t *surface,
     return;
   surface->last_move_notify_ms = now;
 
-  char payload[256];
+  char payload[320];
   int32_t top_y = env_subsurface_top_y(surface, dy);
   int32_t sw = environment_screen_width(surface->env);
   int32_t sh = environment_screen_height(surface->env);
+  int32_t ox = surface->env->global_geometry.x;
+  int32_t oy = surface->env->global_geometry.y;
   int len = snprintf(
       payload, sizeof(payload),
-      "{\"event\":\"mascot_move\",\"mascot_id\":%u,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d,\"dragging\":%s}",
-      surface->mascot->id, dx, dy, top_y, sw, sh,
+      "{\"event\":\"mascot_move\",\"mascot_id\":%u,\"output\":\"%s\",\"out_x\":%d,\"out_y\":%d,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d,\"dragging\":%s}",
+      surface->mascot->id, env_qt_output_name(surface->env), ox, oy, dx, dy, top_y, sw, sh,
       surface->is_grabbed ? "true" : "false");
   if (len > 0) {
     env_send_qt_ipc(payload, (size_t)len);
@@ -1428,16 +1439,18 @@ static void mascot_notify_qt_move(environment_subsurface_t *surface,
 static void mascot_notify_qt_dodge(struct mascot *mascot) {
   if (!mascot || !mascot->subsurface || !mascot->environment)
     return;
-  char payload[256];
+  char payload[320];
   int32_t dx = mascot->subsurface->x;
   int32_t dy = mascot->subsurface->y;
   int32_t top_y = env_subsurface_top_y(mascot->subsurface, dy);
   int32_t sw = environment_screen_width(mascot->environment);
   int32_t sh = environment_screen_height(mascot->environment);
+  int32_t ox = mascot->environment->global_geometry.x;
+  int32_t oy = mascot->environment->global_geometry.y;
   int len = snprintf(
       payload, sizeof(payload),
-      "{\"event\":\"dodge\",\"mascot_id\":%u,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
-      mascot->id, dx, dy, top_y, sw, sh);
+      "{\"event\":\"dodge\",\"mascot_id\":%u,\"output\":\"%s\",\"out_x\":%d,\"out_y\":%d,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot->id, env_qt_output_name(mascot->environment), ox, oy, dx, dy, top_y, sw, sh);
   if (len > 0) {
     env_send_qt_ipc(payload, (size_t)len);
   }
@@ -1453,16 +1466,19 @@ void environment_notify_qt_impact(struct mascot *mascot,
     return;
   last_impact_ms = now;
 
-  char payload[256];
+  char payload[320];
   int32_t dx = mascot->subsurface->x;
   int32_t dy = mascot->subsurface->y;
   int32_t top_y = env_subsurface_top_y(mascot->subsurface, dy);
   int32_t sw = environment_screen_width(mascot->environment);
   int32_t sh = environment_screen_height(mascot->environment);
+  int32_t ox = mascot->environment->global_geometry.x;
+  int32_t oy = mascot->environment->global_geometry.y;
   int len = snprintf(
       payload, sizeof(payload),
-      "{\"event\":\"impact\",\"mascot_id\":%u,\"surface\":\"%s\",\"speed\":%.1f,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
-      mascot->id, surface_kind ? surface_kind : "edge", speed, dx, dy, top_y, sw, sh);
+      "{\"event\":\"impact\",\"mascot_id\":%u,\"surface\":\"%s\",\"speed\":%.1f,\"output\":\"%s\",\"out_x\":%d,\"out_y\":%d,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot->id, surface_kind ? surface_kind : "edge", speed,
+      env_qt_output_name(mascot->environment), ox, oy, dx, dy, top_y, sw, sh);
   if (len > 0) {
     env_send_qt_ipc(payload, (size_t)len);
   }
