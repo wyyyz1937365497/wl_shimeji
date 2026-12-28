@@ -16,6 +16,8 @@ add_executable(wl-shimeji-qt
     shimeji_bridge.cpp
     focus_manager.h
     focus_manager.cpp
+    media_controller.h
+    media_controller.cpp
     bubble_menu.h
     bubble_menu.cpp
     focus_pill.h

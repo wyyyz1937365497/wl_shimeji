@@ -40,6 +40,7 @@ private:
     QWidget *buildMascotsPage();
     void selectNav(int index);
     void reloadPrototypes();
+    void reloadStickyNotes();
 
     FocusManager *m_focus;
     UmbrielController *m_umbriel;
@@ -90,4 +91,10 @@ private:
     NoctaliaSwitch *m_effectsSwitch = nullptr;
     NoctaliaSwitch *m_impactEffectSwitch = nullptr;
     NoctaliaSwitch *m_phaseEffectSwitch = nullptr;
+    NoctaliaSwitch *m_spotlightSwitch = nullptr;
+    QDoubleSpinBox *m_spotlightDimSpin = nullptr;
+    NoctaliaSwitch *m_smartDodgeSwitch = nullptr;
+    NoctaliaSwitch *m_splitPrankSwitch = nullptr;
+    NoctaliaSwitch *m_mediaDanceSwitch = nullptr;
+    QListWidget *m_notesList = nullptr;
 };

@@ -294,6 +294,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWid
                 .arg(win.rect.width())
                 .arg(win.rect.height()));
     });
+    connect(m_umbriel, &UmbrielController::stickyNotesChanged, this, &ConfigWindow::reloadStickyNotes);
     selectNav(0);
     reloadAll();
 }
@@ -609,7 +610,105 @@ QWidget *ConfigWindow::buildWindowIntegrationPage() {
         QStringLiteral("点击立即向 Umbriel 发送一次淡紫边框脉冲并自动还原"),
         testBtn, fxCard));
 
-    return wrapPage(QStringLiteral("🧩  窗口与联动"), {antiCard, appCard, fxCard});
+    auto *tilingCard = new NoctaliaCard(QStringLiteral("平铺式窗口地形、避让与聚光灯"), this);
+
+    m_spotlightSwitch = new NoctaliaSwitch(tilingCard);
+    tilingCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("专注模式“聚光灯”压暗其他窗口"),
+        QStringLiteral("50 分钟学习期间自动轻微压暗非焦点平铺窗口，休息或结束自动恢复"),
+        m_spotlightSwitch, tilingCard));
+
+    m_spotlightDimSpin = new QDoubleSpinBox(tilingCard);
+    m_spotlightDimSpin->setRange(0.05, 0.70);
+    m_spotlightDimSpin->setSingleStep(0.05);
+    m_spotlightDimSpin->setDecimals(2);
+    tilingCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("非焦点窗口压暗程度"),
+        QStringLiteral("0.20 ~ 0.35 观感最柔和，对应 Umbriel 的 animation.dim_unfocused.dim"),
+        m_spotlightDimSpin, tilingCard));
+
+    m_smartDodgeSwitch = new NoctaliaSwitch(tilingCard);
+    tilingCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("智能避让鼠标（防遮挡按钮）"),
+        QStringLiteral("桌宠在角落安静陪伴时，鼠标悬停超过 0.3 秒会自动跳开让出角落按钮"),
+        m_smartDodgeSwitch, tilingCard));
+
+    m_splitPrankSwitch = new NoctaliaSwitch(tilingCard);
+    tilingCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("平铺分屏线“推一下”整活"),
+        QStringLiteral("非学习时段有左右分屏时，偶尔跑到分屏缝把比例推歪一点（可一键还原）"),
+        m_splitPrankSwitch, tilingCard));
+
+    m_mediaDanceSwitch = new NoctaliaSwitch(tilingCard);
+    tilingCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("听歌 / 媒体播放同步摇摆 (MPRIS)"),
+        QStringLiteral("通过 playerctl 检测到音乐或视频播放时自动切到节拍摇摆动作"),
+        m_mediaDanceSwitch, tilingCard));
+
+    auto *tilingActionsWrap = new QWidget(tilingCard);
+    auto *tilingActionsRow = new QHBoxLayout(tilingActionsWrap);
+    tilingActionsRow->setContentsMargins(0, 4, 0, 0);
+    tilingActionsRow->setSpacing(8);
+    auto *seamBtn = new QPushButton(QStringLiteral("🧱 爬分屏缝"), tilingActionsWrap);
+    auto *pushBtn = new QPushButton(QStringLiteral("👐 推分屏线"), tilingActionsWrap);
+    auto *restBtn = new QPushButton(QStringLiteral("↩ 还原 50/50"), tilingActionsWrap);
+    for (auto *b : {seamBtn, pushBtn, restBtn}) {
+        b->setObjectName("outlinedBtn");
+        b->setCursor(Qt::PointingHandCursor);
+        tilingActionsRow->addWidget(b);
+    }
+    tilingActionsRow->addStretch();
+    connect(seamBtn, &QPushButton::clicked, m_umbriel, &UmbrielController::climbTilingSeam);
+    connect(pushBtn, &QPushButton::clicked, m_umbriel, &UmbrielController::pushSplitLine);
+    connect(restBtn, &QPushButton::clicked, m_umbriel, &UmbrielController::restoreSplitLine);
+    tilingCard->addWidget(tilingActionsWrap);
+
+    auto *notesCard = new NoctaliaCard(QStringLiteral("绑定窗口的随身便利贴"), this);
+    m_notesList = new QListWidget(notesCard);
+    m_notesList->setMaximumHeight(130);
+    notesCard->addWidget(m_notesList);
+
+    auto *noteBtnsWrap = new QWidget(notesCard);
+    auto *noteBtnsRow = new QHBoxLayout(noteBtnsWrap);
+    noteBtnsRow->setContentsMargins(0, 4, 0, 0);
+    noteBtnsRow->setSpacing(8);
+    auto *addNoteBtn = new QPushButton(QStringLiteral("📌 添加 / 编辑便签"), noteBtnsWrap);
+    addNoteBtn->setObjectName("primaryPillBtn");
+    addNoteBtn->setCursor(Qt::PointingHandCursor);
+    auto *delNoteBtn = new QPushButton(QStringLiteral("删除选中"), noteBtnsWrap);
+    delNoteBtn->setObjectName("outlinedBtn");
+    delNoteBtn->setCursor(Qt::PointingHandCursor);
+    connect(addNoteBtn, &QPushButton::clicked, this, [this]() {
+        const QString defApp = m_umbriel->currentWindow().valid
+                                   ? m_umbriel->currentWindow().appId
+                                   : QStringLiteral("kitty");
+        bool ok1 = false;
+        const QString app = QInputDialog::getText(
+            this, QStringLiteral("绑定窗口便利贴"),
+            QStringLiteral("应用 ID（如 kitty / microsoft-edge / wechat）："),
+            QLineEdit::Normal, defApp, &ok1);
+        if (!ok1 || app.trimmed().isEmpty()) return;
+        bool ok2 = false;
+        const QString txt = QInputDialog::getText(
+            this, QStringLiteral("便利贴内容"),
+            QStringLiteral("切到「%1」时桌宠举出的提示内容（留空删除）：").arg(app),
+            QLineEdit::Normal, m_umbriel->noteForApp(app), &ok2);
+        if (ok2) {
+            m_umbriel->setNoteForApp(app, txt);
+        }
+    });
+    connect(delNoteBtn, &QPushButton::clicked, this, [this]() {
+        if (auto *it = m_notesList->currentItem()) {
+            const QString app = it->data(Qt::UserRole).toString();
+            m_umbriel->setNoteForApp(app, QString());
+        }
+    });
+    noteBtnsRow->addWidget(addNoteBtn);
+    noteBtnsRow->addWidget(delNoteBtn);
+    noteBtnsRow->addStretch();
+    notesCard->addWidget(noteBtnsWrap);
+
+    return wrapPage(QStringLiteral("🧩  窗口与联动"), {antiCard, appCard, tilingCard, fxCard, notesCard});
 }
 
 QWidget *ConfigWindow::buildMascotsPage() {
@@ -727,6 +826,12 @@ void ConfigWindow::reloadAll() {
     m_effectsSwitch->setChecked(m_umbriel->effectsEnabled());
     m_impactEffectSwitch->setChecked(m_umbriel->impactEffectEnabled());
     m_phaseEffectSwitch->setChecked(m_umbriel->phaseEffectEnabled());
+    m_spotlightSwitch->setChecked(m_umbriel->spotlightEnabled());
+    m_spotlightDimSpin->setValue(m_umbriel->spotlightDim());
+    m_smartDodgeSwitch->setChecked(m_umbriel->smartDodgeEnabled());
+    m_splitPrankSwitch->setChecked(m_umbriel->splitPrankEnabled());
+    m_mediaDanceSwitch->setChecked(m_umbriel->mediaDanceEnabled());
+    reloadStickyNotes();
     if (m_umbriel->currentWindow().valid) {
         const auto &win = m_umbriel->currentWindow();
         m_activeWinLabel->setText(
@@ -796,6 +901,17 @@ void ConfigWindow::onSaveFocusConfig() {
     refreshFocusSummary();
 }
 
+void ConfigWindow::reloadStickyNotes() {
+    if (!m_notesList) return;
+    m_notesList->clear();
+    const auto notes = m_umbriel->stickyNotes();
+    for (auto it = notes.cbegin(); it != notes.cend(); ++it) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("📌 [%1]  %2").arg(it.key(), it.value()), m_notesList);
+        item->setData(Qt::UserRole, it.key());
+    }
+}
+
 void ConfigWindow::onSaveUmbrielConfig() {
     m_umbriel->setAntiDistractionEnabled(m_antiDistractionSwitch->isChecked());
     m_umbriel->setBlacklistText(m_blacklistEdit->text());
@@ -804,6 +920,11 @@ void ConfigWindow::onSaveUmbrielConfig() {
     m_umbriel->setEffectsEnabled(m_effectsSwitch->isChecked());
     m_umbriel->setImpactEffectEnabled(m_impactEffectSwitch->isChecked());
     m_umbriel->setPhaseEffectEnabled(m_phaseEffectSwitch->isChecked());
+    m_umbriel->setSpotlightEnabled(m_spotlightSwitch->isChecked());
+    m_umbriel->setSpotlightDim(m_spotlightDimSpin->value());
+    m_umbriel->setSmartDodgeEnabled(m_smartDodgeSwitch->isChecked());
+    m_umbriel->setSplitPrankEnabled(m_splitPrankSwitch->isChecked());
+    m_umbriel->setMediaDanceEnabled(m_mediaDanceSwitch->isChecked());
 }
 
 void ConfigWindow::refreshFocusSummary() {

@@ -162,6 +162,31 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
     }
 
     if (posx != mascot->X->value.i || posy != mascot->Y->value.i) {
+        int32_t shelf_y = 0;
+        if (mascot->VelocityY->value.f > 0.0f &&
+            environment_check_tile_shelf(mascot->environment, posx, mascot->Y->value.i, posy, &shelf_y)) {
+            float impact_spd = mascot->VelocityY->value.f;
+            posy = shelf_y;
+            environment_subsurface_move(mascot->subsurface, posx, posy, true, true);
+            if (impact_spd > 11.0f) {
+                environment_notify_qt_impact(mascot, "shelf", impact_spd);
+                mascot->VelocityY->value.f = -impact_spd * 0.44f;
+                mascot->VelocityX->value.f *= 0.80f;
+                mascot->Y->value.i += 2;
+                mascot->action_duration = tick + 8;
+                return mascot_tick_ok;
+            }
+            // Land gently on top of the lower tiled window
+            const struct mascot_behavior *shelf_beh =
+                mascot_prototype_behavior_by_name(mascot->prototype, "ShelfStand");
+            if (!shelf_beh)
+                shelf_beh = mascot_prototype_behavior_by_name(mascot->prototype, "Watch");
+            if (shelf_beh) {
+                mascot_set_behavior(mascot, shelf_beh);
+                return mascot_tick_reenter;
+            }
+        }
+
         enum environment_move_result move_result = environment_subsurface_move(mascot->subsurface, posx, posy, true, true);
         enum environment_border_type hit_border = mascot_get_border_type(mascot);
 

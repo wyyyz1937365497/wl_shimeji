@@ -243,6 +243,8 @@ struct environment_subsurface {
   int32_t offset_x, offset_y;
   int32_t drag_offset_x, drag_offset_y;
   uint64_t last_move_notify_ms;
+  uint64_t hover_start_ms;
+  uint64_t last_dodge_ms;
 
   struct {
     float new_x, new_y;
@@ -378,6 +380,13 @@ struct active_ie {
 };
 
 struct active_ie active_ie = {.is_active = false};
+
+struct tile_shelf_store {
+  int count;
+  struct bounding_box rects[16];
+};
+static struct tile_shelf_store tile_shelves = {.count = 0};
+static bool smart_dodge_enabled = true;
 
 // Helper functions ---------------------------------------------------------
 
@@ -1416,6 +1425,24 @@ static void mascot_notify_qt_move(environment_subsurface_t *surface,
   }
 }
 
+static void mascot_notify_qt_dodge(struct mascot *mascot) {
+  if (!mascot || !mascot->subsurface || !mascot->environment)
+    return;
+  char payload[256];
+  int32_t dx = mascot->subsurface->x;
+  int32_t dy = mascot->subsurface->y;
+  int32_t top_y = env_subsurface_top_y(mascot->subsurface, dy);
+  int32_t sw = environment_screen_width(mascot->environment);
+  int32_t sh = environment_screen_height(mascot->environment);
+  int len = snprintf(
+      payload, sizeof(payload),
+      "{\"event\":\"dodge\",\"mascot_id\":%u,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot->id, dx, dy, top_y, sw, sh);
+  if (len > 0) {
+    env_send_qt_ipc(payload, (size_t)len);
+  }
+}
+
 void environment_notify_qt_impact(struct mascot *mascot,
                                   const char *surface_kind, float speed) {
   if (!mascot || !mascot->subsurface || !mascot->environment)
@@ -1489,6 +1516,7 @@ static void mascot_on_pointer_enter(void *data, struct wl_pointer *pointer,
   struct mascot *mascot = environment_subsurface_get_mascot(env_surface);
   env_pointer->surface_x = wl_fixed_to_int(x);
   env_pointer->surface_y = wl_fixed_to_int(y);
+  env_surface->hover_start_ms = env_monotonic_ms();
   if (mascot && !env_pointer->grabbed_subsurface) {
     int32_t anchor_x = 0;
     int32_t anchor_y = 0;
@@ -1666,6 +1694,8 @@ static void mascot_on_pointer_leave(void *data, struct wl_pointer *pointer,
     return;
   }
 
+  env_surface->hover_start_ms = 0;
+
   // Apply cursors
   if (env_pointer->grabbed_subsurface || env->select_active) {
     mascot_hotspot_hold(env_surface->mascot, 0, 0, 0, true);
@@ -1714,6 +1744,7 @@ static void mascot_on_pointer_button(void *data, struct wl_pointer *pointer,
   environment_subsurface_scale_coordinates(env_surface, &scaled_x, &scaled_y);
 
   if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+    env_surface->hover_start_ms = 0;
     if (!env->select_active && !env_pointer->grabbed_subsurface) {
       bool hotspot_press_result = mascot_hotspot_hold(
           mascot, scaled_x, scaled_y, pressed_button, false);
@@ -4721,6 +4752,35 @@ void environment_mascot_detach_ie_movers(environment_t *env) {
   }
 }
 
+bool environment_check_tile_shelf(environment_t *env, int32_t x,
+                                  int32_t prev_mascot_y, int32_t next_mascot_y,
+                                  int32_t *out_mascot_y) {
+  if (!env || !out_mascot_y || tile_shelves.count <= 0)
+    return false;
+  if (next_mascot_y >= prev_mascot_y)
+    return false; // Only catch downward motion
+
+  int32_t prev_sy = (int32_t)yconv(env, prev_mascot_y);
+  int32_t next_sy = (int32_t)yconv(env, next_mascot_y);
+
+  for (int i = 0; i < tile_shelves.count; i++) {
+    const struct bounding_box *g = &tile_shelves.rects[i];
+    int32_t lx = g->x - env->global_geometry.x;
+    int32_t ly = g->y - env->global_geometry.y;
+    int32_t lw = g->width;
+    // Only interior shelves (with room above them so top-of-screen windows don't trap drops)
+    if (ly < 150 || ly >= env->workarea_geometry.height - 60)
+      continue;
+    if (x < lx + 16 || x > lx + lw - 16)
+      continue;
+    if (prev_sy <= ly + 10 && next_sy >= ly) {
+      *out_mascot_y = (int32_t)yconv(env, ly);
+      return true;
+    }
+  }
+  return false;
+}
+
 void environment_poll_qt_commands(environment_t *env) {
   if (!env)
     return;
@@ -4744,7 +4804,45 @@ void environment_poll_qt_commands(environment_t *env) {
     }
   }
 
-  char buf[512];
+  // Smart hover-dodge check for quiet Companion mascots in corners
+  if (smart_dodge_enabled) {
+    uint64_t now = env_monotonic_ms();
+    pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+    for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {
+      struct mascot *m = list_get(env->mascot_manager.referenced_mascots, i);
+      if (!m || m->dragged || !m->subsurface)
+        continue;
+      if (!m->subsurface->hover_start_ms)
+        continue;
+      if ((now - m->subsurface->hover_start_ms) < 340)
+        continue;
+      if ((now - m->subsurface->last_dodge_ms) < 1600)
+        continue;
+      bool is_quiet = m->current_behavior &&
+                      (strcmp(m->current_behavior->name, "Companion") == 0 ||
+                       strcmp(m->current_behavior->name, "Nap") == 0);
+      if (!is_quiet)
+        continue;
+
+      pthread_scoped_lock(tick_lock, &m->tick_lock);
+      m->subsurface->hover_start_ms = 0;
+      m->subsurface->last_dodge_ms = now;
+      int32_t max_w = env->workarea_geometry.width;
+      int32_t cur_x = m->subsurface->x;
+      int32_t cur_y = m->subsurface->y;
+      int32_t shift = (cur_x > max_w / 2) ? -170 : 170;
+      int32_t nx = cur_x + shift;
+      if (nx < 60) nx = 60;
+      if (max_w > 120 && nx > max_w - 60) nx = max_w - 60;
+      m->X->value.i = nx;
+      m->Y->value.i = yconv(env, cur_y);
+      environment_subsurface_set_position(m->subsurface, nx, cur_y);
+      mascot_notify_qt_move(m->subsurface, nx, cur_y, true);
+      mascot_notify_qt_dodge(m);
+    }
+  }
+
+  char buf[1024];
   for (int iter = 0; iter < 16; iter++) {
     ssize_t n = recv(cmd_fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
     if (n <= 0)
@@ -4755,7 +4853,30 @@ void environment_poll_qt_commands(environment_t *env) {
     unsigned int target_id = 0;
     char beh_name[128] = {0};
 
-    if (sscanf(buf, "ACTIVE_WINDOW %d %d %d %d %d", &active, &x, &y, &w, &h) == 5) {
+    if (strncmp(buf, "TILES ", 6) == 0) {
+      int cnt = 0;
+      const char *p = buf + 6;
+      int consumed = 0;
+      if (sscanf(p, "%d%n", &cnt, &consumed) == 1) {
+        p += consumed;
+        if (cnt < 0) cnt = 0;
+        if (cnt > 16) cnt = 16;
+        int valid = 0;
+        for (int i = 0; i < cnt; i++) {
+          int rx = 0, ry = 0, rw = 0, rh = 0, c2 = 0;
+          if (sscanf(p, "%d %d %d %d%n", &rx, &ry, &rw, &rh, &c2) == 4) {
+            tile_shelves.rects[valid++] = (struct bounding_box){
+                .type = OUTER_COLLISION, .x = rx, .y = ry, .width = rw, .height = rh};
+            p += c2;
+          } else {
+            break;
+          }
+        }
+        tile_shelves.count = valid;
+      }
+    } else if (sscanf(buf, "DODGE %d", &active) == 1) {
+      smart_dodge_enabled = (active != 0);
+    } else if (sscanf(buf, "ACTIVE_WINDOW %d %d %d %d %d", &active, &x, &y, &w, &h) == 5) {
       struct bounding_box box = {
           .type = OUTER_COLLISION,
           .x = x,
@@ -4763,6 +4884,53 @@ void environment_poll_qt_commands(environment_t *env) {
           .width = w,
           .height = h};
       environment_set_active_ie(active != 0, box);
+    } else if (sscanf(buf, "PERCH_GLOBAL %u %d %d %127s", &target_id, &x, &y, beh_name) == 4) {
+      environment_t *target_env = environment_by_global_coords(x, y);
+      if (!target_env)
+        target_env = env;
+      int32_t lx = x - target_env->global_geometry.x;
+      int32_t ly = y - target_env->global_geometry.y;
+
+      pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+      struct mascot *chosen = NULL;
+      for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {
+        struct mascot *mascot = list_get(env->mascot_manager.referenced_mascots, i);
+        if (!mascot || mascot->dragged)
+          continue;
+        if (mascot->id == target_id) {
+          chosen = mascot;
+          break;
+        }
+        if (!chosen)
+          chosen = mascot;
+      }
+      if (chosen) {
+        pthread_scoped_lock(tick_lock, &chosen->tick_lock);
+        if (chosen->environment != target_env) {
+          mascot_environment_changed(chosen, target_env);
+        }
+        const struct mascot_behavior *beh =
+            mascot_prototype_behavior_by_name(chosen->prototype, beh_name);
+        if (!beh)
+          beh = mascot_prototype_behavior_by_name(chosen->prototype, "Stand");
+        if (beh) {
+          int32_t max_w = target_env->workarea_geometry.width;
+          int32_t max_h = target_env->workarea_geometry.height;
+          if (max_w > 40) {
+            if (lx < 20) lx = 20;
+            if (lx > max_w - 20) lx = max_w - 20;
+          }
+          if (max_h > 40) {
+            if (ly < 40) ly = 40;
+            if (ly > max_h - 1) ly = max_h - 1;
+          }
+          chosen->X->value.i = lx;
+          chosen->Y->value.i = yconv(target_env, ly);
+          environment_subsurface_set_position(chosen->subsurface, lx, ly);
+          mascot_set_behavior(chosen, beh);
+          mascot_notify_qt_move(chosen->subsurface, lx, ly, true);
+        }
+      }
     } else if (sscanf(buf, "PERCH_ID %u %d %d %127s", &target_id, &x, &y, beh_name) == 4) {
       pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
       struct mascot *chosen = NULL;

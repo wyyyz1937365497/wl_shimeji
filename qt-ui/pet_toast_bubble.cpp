@@ -12,7 +12,7 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
     : QWidget(parent), m_mascotId(mascotId) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
-    setMaximumWidth(310);
+    setMaximumWidth(330);
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(14, 10, 14, 18);
@@ -29,7 +29,23 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(6);
 
-    m_okBtn = new QPushButton(QStringLiteral("马上回去学习"), m_btnRow);
+    m_kickBtn = new QPushButton(QStringLiteral("🥾 踢进暂存区"), m_btnRow);
+    m_kickBtn->setCursor(Qt::PointingHandCursor);
+    m_kickBtn->setObjectName("toastDangerBtn");
+    connect(m_kickBtn, &QPushButton::clicked, this, [this]() {
+        hide();
+        emit kickScratchpadRequested();
+    });
+
+    m_restoreSplitBtn = new QPushButton(QStringLiteral("↩ 还原 50/50"), m_btnRow);
+    m_restoreSplitBtn->setCursor(Qt::PointingHandCursor);
+    m_restoreSplitBtn->setObjectName("toastPrimaryBtn");
+    connect(m_restoreSplitBtn, &QPushButton::clicked, this, [this]() {
+        hide();
+        emit restoreSplitRequested();
+    });
+
+    m_okBtn = new QPushButton(QStringLiteral("知道了"), m_btnRow);
     m_okBtn->setCursor(Qt::PointingHandCursor);
     m_okBtn->setObjectName("toastPrimaryBtn");
     connect(m_okBtn, &QPushButton::clicked, this, [this]() {
@@ -37,7 +53,7 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
         emit dismissedByUser();
     });
 
-    m_pauseBtn = new QPushButton(QStringLiteral("暂停专注"), m_btnRow);
+    m_pauseBtn = new QPushButton(QStringLiteral("暂停"), m_btnRow);
     m_pauseBtn->setCursor(Qt::PointingHandCursor);
     m_pauseBtn->setObjectName("toastGhostBtn");
     connect(m_pauseBtn, &QPushButton::clicked, this, [this]() {
@@ -45,6 +61,8 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
         emit pauseFocusRequested();
     });
 
+    row->addWidget(m_kickBtn);
+    row->addWidget(m_restoreSplitBtn);
     row->addWidget(m_okBtn);
     row->addWidget(m_pauseBtn);
     m_btnRow->setVisible(false);
@@ -63,12 +81,25 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
         QPushButton#toastPrimaryBtn:hover {
             background: %3;
         }
+        QPushButton#toastDangerBtn {
+            background: rgba(242, 139, 159, 0.22);
+            color: %8;
+            border: 1px solid rgba(242, 139, 159, 0.45);
+            border-radius: 8px;
+            padding: 5px 10px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        QPushButton#toastDangerBtn:hover {
+            background: %8;
+            color: %2;
+        }
         QPushButton#toastGhostBtn {
             background: %4;
             color: %5;
             border: 1px solid %6;
             border-radius: 8px;
-            padding: 5px 10px;
+            padding: 5px 9px;
             font-size: 11px;
         }
         QPushButton#toastGhostBtn:hover {
@@ -81,7 +112,8 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
         NoctaliaTheme::SurfaceContainer,
         NoctaliaTheme::TextPrimary,
         NoctaliaTheme::Border,
-        NoctaliaTheme::SurfaceHover));
+        NoctaliaTheme::SurfaceHover,
+        NoctaliaTheme::Danger));
 
     m_autoHideTimer.setSingleShot(true);
     connect(&m_autoHideTimer, &QTimer::timeout, this, &QWidget::hide);
@@ -139,12 +171,20 @@ void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int scree
 }
 
 void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind kind,
-                               int durationMs, bool showPauseBtn,
+                               int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
                                int anchorX, int topY, int screenW, int screenH) {
     m_autoHideTimer.stop();
     m_kind = kind;
     m_label->setText(text);
-    m_btnRow->setVisible(showPauseBtn);
+
+    const bool isSticky = (kind == UmbrielController::ToastKind::StickyNote);
+    m_kickBtn->setVisible(showKickBtn);
+    m_pauseBtn->setVisible(showPauseBtn);
+    m_restoreSplitBtn->setVisible(showRestoreSplitBtn);
+    m_okBtn->setVisible(showPauseBtn || isSticky);
+    m_okBtn->setText(isSticky ? QStringLiteral("收起便签") : QStringLiteral("回去学习"));
+
+    m_btnRow->setVisible(showKickBtn || showPauseBtn || showRestoreSplitBtn || isSticky);
     adjustSize();
 
     const bool alreadyVisible = isVisible();
@@ -204,10 +244,12 @@ void PetToastBubble::paintEvent(QPaintEvent *) {
 
     QColor borderCol = NoctaliaTheme::borderColor(220);
     if (m_kind == UmbrielController::ToastKind::Warning) {
-        borderCol = QColor(242, 139, 159, 220);
+        borderCol = QColor(242, 139, 159, 225);
     } else if (m_kind == UmbrielController::ToastKind::Celebration) {
-        borderCol = QColor(168, 230, 184, 210);
-    } else if (m_kind == UmbrielController::ToastKind::Impact) {
+        borderCol = QColor(168, 230, 184, 215);
+    } else if (m_kind == UmbrielController::ToastKind::Impact ||
+               m_kind == UmbrielController::ToastKind::StickyNote ||
+               m_kind == UmbrielController::ToastKind::Prank) {
         borderCol = QColor(214, 180, 252, 220);
     }
 

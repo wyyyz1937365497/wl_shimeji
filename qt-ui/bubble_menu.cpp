@@ -1,8 +1,10 @@
 #include "bubble_menu.h"
 #include "focus_manager.h"
+#include "media_controller.h"
 #include "theme.h"
 
 #include <LayerShellQt/Window>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
@@ -10,16 +12,16 @@
 #include <QVBoxLayout>
 #include <QWindow>
 
-BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
-    : QWidget(parent), m_focus(focus) {
+BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, QWidget *parent)
+    : QWidget(parent), m_focus(focus), m_media(media) {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setFocusPolicy(Qt::StrongFocus);
-    setFixedWidth(292);
+    setFixedWidth(300);
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(16, 14, 16, 22);
-    outer->setSpacing(9);
+    outer->setSpacing(8);
 
     // Header row
     auto *headerRow = new QHBoxLayout();
@@ -36,12 +38,12 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
     headerRow->addWidget(m_focusBadge);
     outer->addLayout(headerRow);
 
-    // Focus card (Noctalia style)
+    // Focus card
     auto *focusBox = new QWidget(this);
     focusBox->setObjectName("focusBox");
     auto *focusLayout = new QVBoxLayout(focusBox);
-    focusLayout->setContentsMargins(12, 10, 12, 10);
-    focusLayout->setSpacing(8);
+    focusLayout->setContentsMargins(12, 9, 12, 9);
+    focusLayout->setSpacing(7);
 
     m_focusDetail = new QLabel(this);
     m_focusDetail->setWordWrap(true);
@@ -77,39 +79,95 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
     subLayout->addWidget(m_focusSkipBtn);
     subLayout->addWidget(m_focusStopBtn);
     focusLayout->addWidget(m_focusSubRow);
-
     outer->addWidget(focusBox);
 
-    auto makeBtn = [this](const QString &text, const QString &objName = "menuBtn") {
+    // MPRIS Media bar (auto-hidden when no player active)
+    m_mediaBox = new QWidget(this);
+    m_mediaBox->setObjectName("focusBox");
+    auto *mediaLay = new QVBoxLayout(m_mediaBox);
+    mediaLay->setContentsMargins(10, 7, 10, 7);
+    mediaLay->setSpacing(5);
+
+    m_mediaLabel = new QLabel(m_mediaBox);
+    m_mediaLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 11px; font-weight: 600;").arg(NoctaliaTheme::Primary));
+    mediaLay->addWidget(m_mediaLabel);
+
+    auto *mediaBtns = new QHBoxLayout();
+    mediaBtns->setSpacing(6);
+    auto *prevBtn = new QPushButton(QStringLiteral("⏮"), m_mediaBox);
+    m_mediaPlayBtn = new QPushButton(QStringLiteral("⏯"), m_mediaBox);
+    auto *nextBtn = new QPushButton(QStringLiteral("⏭"), m_mediaBox);
+    for (auto *b : {prevBtn, m_mediaPlayBtn, nextBtn}) {
+        b->setCursor(Qt::PointingHandCursor);
+        b->setObjectName("smallBtn");
+        mediaBtns->addWidget(b);
+    }
+    if (m_media) {
+        connect(prevBtn, &QPushButton::clicked, m_media, &MediaController::prevTrack);
+        connect(m_mediaPlayBtn, &QPushButton::clicked, m_media, &MediaController::playPause);
+        connect(nextBtn, &QPushButton::clicked, m_media, &MediaController::nextTrack);
+    }
+    mediaLay->addLayout(mediaBtns);
+    m_mediaBox->setVisible(false);
+    outer->addWidget(m_mediaBox);
+
+    auto makeBtn = [this](const QString &text, const QString &objName = "smallBtn") {
         auto *btn = new QPushButton(text, this);
         btn->setCursor(Qt::PointingHandCursor);
         btn->setObjectName(objName);
         return btn;
     };
 
-    auto *settingsBtn = makeBtn(QStringLiteral("⚙   配置窗口"));
+    // Quick tiling / utility grid (2x3)
+    auto *grid = new QGridLayout();
+    grid->setSpacing(6);
+
+    auto *shotWinBtn = makeBtn(QStringLiteral("📷 截当前窗"));
+    auto *shotRegBtn = makeBtn(QStringLiteral("✂ 区域截图"));
+    auto *noteBtn    = makeBtn(QStringLiteral("📌 窗口便签"));
+    auto *kickBtn    = makeBtn(QStringLiteral("🥾 踢暂存区"));
+    auto *seamBtn    = makeBtn(QStringLiteral("🧱 爬分屏缝"));
+    auto *splitBtn   = makeBtn(QStringLiteral("👐 推分屏线"));
+
+    connect(shotWinBtn, &QPushButton::clicked, this, [this]() { hide(); emit screenshotWindowRequested(); });
+    connect(shotRegBtn, &QPushButton::clicked, this, [this]() { hide(); emit screenshotRegionRequested(); });
+    connect(noteBtn,    &QPushButton::clicked, this, [this]() { hide(); emit editStickyNoteRequested(); });
+    connect(kickBtn,    &QPushButton::clicked, this, [this]() { hide(); emit kickScratchpadRequested(); });
+    connect(seamBtn,    &QPushButton::clicked, this, [this]() { hide(); emit climbSeamRequested(); });
+    connect(splitBtn,   &QPushButton::clicked, this, [this]() { hide(); emit pushSplitRequested(); });
+
+    grid->addWidget(shotWinBtn, 0, 0);
+    grid->addWidget(shotRegBtn, 0, 1);
+    grid->addWidget(noteBtn,    1, 0);
+    grid->addWidget(kickBtn,    1, 1);
+    grid->addWidget(seamBtn,    2, 0);
+    grid->addWidget(splitBtn,   2, 1);
+    outer->addLayout(grid);
+
+    // Core actions
+    auto *settingsBtn = makeBtn(QStringLiteral("⚙   配置窗口"), "menuBtn");
     connect(settingsBtn, &QPushButton::clicked, this, [this]() {
         hide();
         emit openSettingsRequested();
     });
     outer->addWidget(settingsBtn);
 
-    auto *summonBtn = makeBtn(QStringLiteral("➕   再召唤一只桌宠"));
+    auto *bottomRow = new QHBoxLayout();
+    bottomRow->setSpacing(6);
+    auto *summonBtn = makeBtn(QStringLiteral("➕ 召唤"), "smallBtn");
+    auto *stopBtn = makeBtn(QStringLiteral("关闭桌宠"), "dangerSmallBtn");
+    auto *closeBtn = makeBtn(QStringLiteral("收起"), "smallBtn");
     connect(summonBtn, &QPushButton::clicked, this, [this]() {
         hide();
         emit summonRequested(m_currentProto);
     });
-    outer->addWidget(summonBtn);
-
-    auto *bottomRow = new QHBoxLayout();
-    bottomRow->setSpacing(6);
-    auto *stopBtn = makeBtn(QStringLiteral("关闭桌宠"), "dangerSmallBtn");
-    auto *closeBtn = makeBtn(QStringLiteral("收起菜单"), "smallBtn");
     connect(stopBtn, &QPushButton::clicked, this, [this]() {
         hide();
         emit stopAllRequested();
     });
     connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
+    bottomRow->addWidget(summonBtn);
     bottomRow->addWidget(stopBtn);
     bottomRow->addWidget(closeBtn);
     outer->addLayout(bottomRow);
@@ -137,7 +195,7 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
             color: %6;
             border: 1px solid %2;
             border-radius: 10px;
-            padding: 8px 12px;
+            padding: 7px 12px;
             text-align: left;
             font-size: 12px;
             font-weight: 500;
@@ -151,7 +209,7 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
             color: %6;
             border: 1px solid %2;
             border-radius: 9px;
-            padding: 6px 10px;
+            padding: 6px 8px;
             font-size: 11px;
         }
         QPushButton#smallBtn:hover {
@@ -163,7 +221,7 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
             color: %8;
             border: 1px solid rgba(242, 139, 159, 0.35);
             border-radius: 9px;
-            padding: 6px 10px;
+            padding: 6px 8px;
             font-size: 11px;
         }
         QPushButton#dangerSmallBtn:hover {
@@ -182,7 +240,28 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, QWidget *parent)
 
     connect(m_focus, &FocusManager::stateChanged, this, &BubbleMenuWidget::refreshFocusUi);
     connect(m_focus, &FocusManager::settingsChanged, this, &BubbleMenuWidget::refreshFocusUi);
+    if (m_media) {
+        connect(m_media, &MediaController::mediaChanged, this, &BubbleMenuWidget::refreshMediaUi);
+    }
     refreshFocusUi();
+    refreshMediaUi();
+}
+
+void BubbleMenuWidget::refreshMediaUi() {
+    if (!m_media || !m_media->hasPlayer()) {
+        m_mediaBox->setVisible(false);
+        adjustSize();
+        return;
+    }
+    m_mediaBox->setVisible(true);
+    QString summary = m_media->summary();
+    if (summary.size() > 28) summary = summary.left(27) + QStringLiteral("…");
+    m_mediaLabel->setText(
+        QStringLiteral("%1 %2")
+            .arg(m_media->isPlaying() ? QStringLiteral("🎵") : QStringLiteral("⏸"))
+            .arg(summary));
+    m_mediaPlayBtn->setText(m_media->isPlaying() ? QStringLiteral("⏸ 暂停") : QStringLiteral("▶ 播放"));
+    adjustSize();
 }
 
 void BubbleMenuWidget::refreshFocusUi() {
@@ -267,7 +346,6 @@ void BubbleMenuWidget::positionLayer(int anchorX, int topY, int screenW, int scr
 
 void BubbleMenuWidget::toggleOrShowAt(uint32_t mascotId, const QString &prototypeName,
                                       int anchorX, int topY, int screenW, int screenH) {
-    // Right-clicking the same mascot while menu is open toggles it closed
     if (isVisible() && m_mascotId == mascotId) {
         hide();
         return;
@@ -279,6 +357,7 @@ void BubbleMenuWidget::toggleOrShowAt(uint32_t mascotId, const QString &prototyp
         m_titleLabel->setText(QStringLiteral("🐾 %1").arg(m_currentProto));
     }
     refreshFocusUi();
+    refreshMediaUi();
     adjustSize();
 
     if (isVisible()) {

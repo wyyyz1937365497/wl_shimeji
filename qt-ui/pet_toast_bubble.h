@@ -15,13 +15,15 @@ public:
 
 public slots:
     void showToast(const QString &text, UmbrielController::ToastKind kind,
-                   int durationMs, bool showPauseBtn,
+                   int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
                    int anchorX, int topY, int screenW, int screenH);
     void followMascot(uint32_t mascotId, int anchorX, int topY, int screenW, int screenH);
     void hideToast();
 
 signals:
     void pauseFocusRequested();
+    void kickScratchpadRequested();
+    void restoreSplitRequested();
     void dismissedByUser();
 
 protected:
@@ -33,7 +35,9 @@ private:
     QLabel *m_label = nullptr;
     QWidget *m_btnRow = nullptr;
     QPushButton *m_okBtn = nullptr;
+    QPushButton *m_kickBtn = nullptr;
     QPushButton *m_pauseBtn = nullptr;
+    QPushButton *m_restoreSplitBtn = nullptr;
     QTimer m_autoHideTimer;
 
     UmbrielController::ToastKind m_kind = UmbrielController::ToastKind::Info;

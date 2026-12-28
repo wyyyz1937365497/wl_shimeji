@@ -1,7 +1,9 @@
 #include "umbriel_controller.h"
 #include "focus_manager.h"
+#include "media_controller.h"
 
 #include <QGuiApplication>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
@@ -28,8 +30,8 @@ QSize primaryScreenSize() {
 
 } // namespace
 
-UmbrielController::UmbrielController(FocusManager *focus, QObject *parent)
-    : QObject(parent), m_focus(focus) {
+UmbrielController::UmbrielController(FocusManager *focus, MediaController *media, QObject *parent)
+    : QObject(parent), m_focus(focus), m_media(media) {
     loadSettings();
     m_lastPhaseInt = static_cast<int>(m_focus->phase());
 
@@ -37,11 +39,22 @@ UmbrielController::UmbrielController(FocusManager *focus, QObject *parent)
     connect(&m_pollTimer, &QTimer::timeout, this, &UmbrielController::pollFocusedWindow);
     m_pollTimer.start();
 
+    m_tilesTimer.setInterval(2200);
+    connect(&m_tilesTimer, &QTimer::timeout, this, &UmbrielController::pollTiledWindows);
+    m_tilesTimer.start();
+
     m_pulseRestoreTimer.setSingleShot(true);
     connect(&m_pulseRestoreTimer, &QTimer::timeout, this, &UmbrielController::onPulseTimerExpired);
 
     connect(m_focus, &FocusManager::stateChanged, this, &UmbrielController::onFocusStateChanged);
+    if (m_media) {
+        connect(m_media, &MediaController::playingStateChanged,
+                this, &UmbrielController::onMediaPlayingChanged);
+    }
+
+    sendShimejiCmd(m_smartDodge ? "DODGE 1" : "DODGE 0");
     pollFocusedWindow();
+    pollTiledWindows();
 }
 
 UmbrielController::~UmbrielController() {
@@ -63,6 +76,22 @@ void UmbrielController::loadSettings() {
     m_effectsEnabled = s.value("window/effects_enabled", true).toBool();
     m_impactEffect = s.value("window/impact_effect", true).toBool();
     m_phaseEffect = s.value("window/phase_effect", true).toBool();
+
+    m_spotlightEnabled = s.value("window/spotlight_enabled", true).toBool();
+    m_spotlightDim = qBound(0.05, s.value("window/spotlight_dim", 0.28).toDouble(), 0.70);
+    m_smartDodge = s.value("window/smart_dodge", true).toBool();
+    m_splitPrank = s.value("window/split_prank", true).toBool();
+    m_mediaDance = s.value("window/media_dance", true).toBool();
+
+    m_stickyNotes.clear();
+    s.beginGroup("sticky_notes");
+    for (const QString &k : s.childKeys()) {
+        const QString v = s.value(k).toString().trimmed();
+        if (!v.isEmpty()) {
+            m_stickyNotes.insert(k.toLower(), v);
+        }
+    }
+    s.endGroup();
 }
 
 void UmbrielController::saveSettings() {
@@ -74,16 +103,52 @@ void UmbrielController::saveSettings() {
     s.setValue("window/effects_enabled", m_effectsEnabled);
     s.setValue("window/impact_effect", m_impactEffect);
     s.setValue("window/phase_effect", m_phaseEffect);
+
+    s.setValue("window/spotlight_enabled", m_spotlightEnabled);
+    s.setValue("window/spotlight_dim", m_spotlightDim);
+    s.setValue("window/smart_dodge", m_smartDodge);
+    s.setValue("window/split_prank", m_splitPrank);
+    s.setValue("window/media_dance", m_mediaDance);
+}
+
+void UmbrielController::setNoteForApp(const QString &appId, const QString &text) {
+    const QString key = appId.trimmed().toLower();
+    if (key.isEmpty()) return;
+
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    s.beginGroup("sticky_notes");
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        m_stickyNotes.remove(key);
+        s.remove(key);
+        if (m_lastNoteApp == key) {
+            m_lastNoteApp.clear();
+            emit hideToastRequested(m_primaryMascotId);
+        }
+    } else {
+        m_stickyNotes.insert(key, trimmed);
+        s.setValue(key, trimmed);
+        if (m_currentWin.valid && m_currentWin.appId.toLower() == key && !m_inDistraction) {
+            const QSize screen = primaryScreenSize();
+            m_lastNoteApp = key;
+            emit toastRequested(
+                m_primaryMascotId,
+                QStringLiteral("📌 [%1]\n%2").arg(m_currentWin.appId, trimmed),
+                ToastKind::StickyNote, 0, false, false, false,
+                qBound(160, m_currentWin.rect.right() - 120, screen.width() - 160),
+                qBound(120, m_currentWin.rect.bottom() - 140, screen.height() - 140),
+                screen.width(), screen.height());
+        }
+    }
+    s.endGroup();
+    emit stickyNotesChanged();
 }
 
 void UmbrielController::setAntiDistractionEnabled(bool on) {
     m_antiDistraction = on;
     saveSettings();
-    if (!on && m_inDistraction) {
-        dismissDistractionAlert();
-    } else {
-        evaluateWindowRules(false);
-    }
+    if (!on && m_inDistraction) dismissDistractionAlert();
+    else evaluateWindowRules(false);
 }
 
 void UmbrielController::setBlacklistText(const QString &csv) {
@@ -106,9 +171,7 @@ void UmbrielController::setCodingAppsText(const QString &csv) {
 void UmbrielController::setEffectsEnabled(bool on) {
     m_effectsEnabled = on;
     saveSettings();
-    if (!on) {
-        restoreUmbrielDefaults();
-    }
+    if (!on) restoreUmbrielDefaults();
 }
 
 void UmbrielController::setImpactEffectEnabled(bool on) {
@@ -119,6 +182,37 @@ void UmbrielController::setImpactEffectEnabled(bool on) {
 void UmbrielController::setPhaseEffectEnabled(bool on) {
     m_phaseEffect = on;
     saveSettings();
+}
+
+void UmbrielController::setSpotlightEnabled(bool on) {
+    m_spotlightEnabled = on;
+    saveSettings();
+    updateSpotlightDim();
+}
+
+void UmbrielController::setSpotlightDim(double dim) {
+    m_spotlightDim = qBound(0.05, dim, 0.70);
+    saveSettings();
+    updateSpotlightDim();
+}
+
+void UmbrielController::setSmartDodgeEnabled(bool on) {
+    m_smartDodge = on;
+    saveSettings();
+    sendShimejiCmd(m_smartDodge ? "DODGE 1" : "DODGE 0");
+}
+
+void UmbrielController::setSplitPrankEnabled(bool on) {
+    m_splitPrank = on;
+    saveSettings();
+}
+
+void UmbrielController::setMediaDanceEnabled(bool on) {
+    m_mediaDance = on;
+    saveSettings();
+    if (on && m_media && m_media->isPlaying()) {
+        onMediaPlayingChanged(true);
+    }
 }
 
 void UmbrielController::sendShimejiCmd(const QByteArray &cmd) {
@@ -142,12 +236,31 @@ void UmbrielController::applyUmbrielBorder(const QString &hexColor, int width) {
     QProcess::startDetached("umbriel", {"config", "set", "appearance.border_width", QString::number(width)});
 }
 
+void UmbrielController::updateSpotlightDim() {
+    const bool shouldDim = m_spotlightEnabled &&
+                           m_focus->phase() == FocusManager::Phase::Study &&
+                           m_focus->isRunning();
+    if (shouldDim) {
+        m_dimOverridden = true;
+        QProcess::startDetached("umbriel", {"config", "set", "animation.dim_unfocused.dim",
+                                            QString::number(m_spotlightDim, 'f', 2)});
+    } else if (m_dimOverridden) {
+        m_dimOverridden = false;
+        QProcess::startDetached("umbriel", {"config", "unset", "animation.dim_unfocused.dim"});
+    }
+}
+
 void UmbrielController::restoreUmbrielDefaults() {
     m_pulseRestoreTimer.stop();
-    if (!m_borderOverridden) return;
-    m_borderOverridden = false;
-    QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
-    QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
+    if (m_borderOverridden) {
+        m_borderOverridden = false;
+        QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
+        QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
+    }
+    if (m_dimOverridden) {
+        m_dimOverridden = false;
+        QProcess::startDetached("umbriel", {"config", "unset", "animation.dim_unfocused.dim"});
+    }
 }
 
 void UmbrielController::pulseBorder(const QString &hexColor, int width, int durationMs) {
@@ -159,8 +272,10 @@ void UmbrielController::pulseBorder(const QString &hexColor, int width, int dura
 void UmbrielController::onPulseTimerExpired() {
     if (m_inDistraction && m_effectsEnabled && m_phaseEffect) {
         applyUmbrielBorder("#f28b9fff", 4);
-    } else {
-        restoreUmbrielDefaults();
+    } else if (m_borderOverridden) {
+        m_borderOverridden = false;
+        QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
+        QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
     }
 }
 
@@ -170,7 +285,13 @@ void UmbrielController::testEffectPulse() {
     pulseBorder("#d6b4fcff", 5, 700);
     m_effectsEnabled = prev;
     if (!prev) {
-        QTimer::singleShot(750, this, &UmbrielController::restoreUmbrielDefaults);
+        QTimer::singleShot(750, this, [this]() {
+            if (m_borderOverridden) {
+                m_borderOverridden = false;
+                QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
+                QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
+            }
+        });
     }
 }
 
@@ -178,6 +299,7 @@ void UmbrielController::noteMascotSeen(uint32_t mascotId) {
     if (!m_hasPrimaryMascot) {
         m_hasPrimaryMascot = true;
         m_primaryMascotId = mascotId;
+        sendShimejiCmd(m_smartDodge ? "DODGE 1" : "DODGE 0");
     }
 }
 
@@ -185,9 +307,177 @@ void UmbrielController::dismissDistractionAlert() {
     m_inDistraction = false;
     m_lastAlertApp.clear();
     emit hideToastRequested(m_primaryMascotId);
-    if (!m_pulseRestoreTimer.isActive()) {
-        restoreUmbrielDefaults();
+    if (!m_pulseRestoreTimer.isActive() && m_borderOverridden) {
+        m_borderOverridden = false;
+        QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
+        QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
     }
+}
+
+void UmbrielController::kickFocusedToScratchpad() {
+    sendShimejiCmd("BEHAVIOR Kick");
+    pulseBorder("#f28b9fff", 4, 320);
+    QProcess::startDetached("umbriel", {"msg", "window-move-to-scratchpad"});
+
+    const QSize screen = primaryScreenSize();
+    m_inDistraction = false;
+    m_lastAlertApp.clear();
+    emit toastRequested(
+        m_primaryMascotId,
+        QStringLiteral("🥾 嘿咻！已把窗口踢进 Umbriel 暂存区啦~"),
+        ToastKind::Celebration, 2600, false, false, false,
+        screen.width() / 2, 160, screen.width(), screen.height());
+}
+
+void UmbrielController::pushSplitLine() {
+    const QSize screen = primaryScreenSize();
+    const double extent = m_splitPushed ? 0.44 : 0.58;
+    m_splitPushed = !m_splitPushed;
+
+    if (m_hasVerticalSeam) {
+        const int gy = (m_seamGlobalTop + m_seamGlobalBottom) / 2;
+        sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 PushSplit")
+                           .arg(m_primaryMascotId)
+                           .arg(m_seamGlobalX)
+                           .arg(gy)
+                           .toUtf8());
+    } else {
+        sendShimejiCmd("BEHAVIOR PushSplit");
+    }
+
+    QProcess::startDetached("umbriel", {"msg", "window-set-primary-extent",
+                                        QString::number(extent, 'f', 2)});
+    pulseBorder("#d6b4fcff", 4, 380);
+    emit toastRequested(
+        m_primaryMascotId,
+        QStringLiteral("😼 嘿咻！我把分屏线推歪一点点~"),
+        ToastKind::Prank, 6500, false, false, true,
+        screen.width() / 2, screen.height() / 2 - 80, screen.width(), screen.height());
+}
+
+void UmbrielController::restoreSplitLine() {
+    m_splitPushed = false;
+    QProcess::startDetached("umbriel", {"msg", "window-set-primary-extent", "0.50"});
+    sendShimejiCmd("BEHAVIOR Stand");
+    const QSize screen = primaryScreenSize();
+    emit toastRequested(
+        m_primaryMascotId,
+        QStringLiteral("✓ 分屏比例已还原为 50/50~"),
+        ToastKind::Info, 1800, false, false, false,
+        screen.width() / 2, screen.height() / 2 - 80, screen.width(), screen.height());
+}
+
+void UmbrielController::climbTilingSeam() {
+    const QSize screen = primaryScreenSize();
+    if (m_hasVerticalSeam) {
+        const int gy = m_seamGlobalTop + qMax(140, (m_seamGlobalBottom - m_seamGlobalTop) / 3);
+        sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 SeamClimb")
+                           .arg(m_primaryMascotId)
+                           .arg(m_seamGlobalX)
+                           .arg(gy)
+                           .toUtf8());
+        emit toastRequested(
+            m_primaryMascotId,
+            QStringLiteral("🧱 顺着平铺分屏缝爬上来偷看你~"),
+            ToastKind::Info, 2600, false, false, false,
+            screen.width() / 2, 220, screen.width(), screen.height());
+    } else {
+        sendShimejiCmd("BEHAVIOR SeamClimb");
+        emit toastRequested(
+            m_primaryMascotId,
+            QStringLiteral("🧱 当前只有一个平铺窗，先原地探个头~"),
+            ToastKind::Info, 2400, false, false, false,
+            screen.width() / 2, 220, screen.width(), screen.height());
+    }
+}
+
+void UmbrielController::screenshotWindow() {
+    QTimer::singleShot(180, this, []() {
+        QProcess::startDetached("umbriel", {"msg", "screenshot-window"});
+    });
+}
+
+void UmbrielController::screenshotRegion() {
+    QTimer::singleShot(180, this, []() {
+        QProcess::startDetached("umbriel", {"msg", "screenshot-region"});
+    });
+}
+
+void UmbrielController::pollTiledWindows() {
+    if (m_tilesProc) return;
+    m_tilesProc = new QProcess(this);
+    connect(m_tilesProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this](int exitCode, QProcess::ExitStatus) {
+        const QString out = QString::fromUtf8(m_tilesProc->readAllStandardOutput());
+        m_tilesProc->deleteLater();
+        m_tilesProc = nullptr;
+
+        if (exitCode != 0 || out.isEmpty()) return;
+
+        static const QRegularExpression re(
+            R"(^\*?\s*([^\t]+)\t(.*?)\t\[(tile|float)\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\]\s*$)");
+        QList<QRect> rects;
+        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+            const auto m = re.match(line);
+            if (!m.hasMatch()) continue;
+            QRect r(m.captured(6).toInt(), m.captured(7).toInt(),
+                    m.captured(4).toInt(), m.captured(5).toInt());
+            if (!rects.contains(r)) {
+                rects.append(r);
+            }
+            if (rects.size() >= 16) break;
+        }
+        m_tiledRects = rects;
+
+        // Detect side-by-side vertical seam between tiled windows
+        m_hasVerticalSeam = false;
+        for (int i = 0; i < rects.size() && !m_hasVerticalSeam; ++i) {
+            for (int j = i + 1; j < rects.size(); ++j) {
+                const QRect &a = rects[i];
+                const QRect &b = rects[j];
+                const int overlapTop = qMax(a.top(), b.top());
+                const int overlapBot = qMin(a.bottom(), b.bottom());
+                if (overlapBot - overlapTop < 200) continue;
+
+                const int gapAB = b.left() - a.right();
+                const int gapBA = a.left() - b.right();
+                if (gapAB >= -4 && gapAB <= 32) {
+                    m_hasVerticalSeam = true;
+                    m_seamGlobalX = (a.right() + b.left()) / 2;
+                    m_seamGlobalTop = overlapTop;
+                    m_seamGlobalBottom = overlapBot;
+                    break;
+                } else if (gapBA >= -4 && gapBA <= 32) {
+                    m_hasVerticalSeam = true;
+                    m_seamGlobalX = (b.right() + a.left()) / 2;
+                    m_seamGlobalTop = overlapTop;
+                    m_seamGlobalBottom = overlapBot;
+                    break;
+                }
+            }
+        }
+
+        // Send tiled rects to wl_shimeji for lower-split shelf landing/bounce
+        QString cmd = QStringLiteral("TILES %1").arg(rects.size());
+        for (const QRect &r : rects) {
+            cmd += QStringLiteral(" %1 %2 %3 %4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+        }
+        sendShimejiCmd(cmd.toUtf8());
+
+        // Occasional playful split-push prank when idle/break (never during Study)
+        const bool inStudy = (m_focus->phase() == FocusManager::Phase::Study && m_focus->isRunning());
+        if (m_splitPrank && m_hasVerticalSeam && !inStudy && !m_inDistraction) {
+            if (!m_splitPrankCooldown.isValid()) {
+                m_splitPrankCooldown.start();
+            } else if (m_splitPrankCooldown.elapsed() > 300000) { // every ~5 min chance
+                m_splitPrankCooldown.restart();
+                if (QRandomGenerator::global()->bounded(100) < 25) {
+                    pushSplitLine();
+                }
+            }
+        }
+    });
+    m_tilesProc->start("umbriel", {"windows"});
 }
 
 void UmbrielController::pollFocusedWindow() {
@@ -202,7 +492,6 @@ void UmbrielController::pollFocusedWindow() {
 
         if (exitCode != 0 || out.isEmpty()) return;
 
-        // Example: *antigravity-app	Antigravity	[tile 1900x1026+259+44]
         static const QRegularExpression re(
             R"(^\*?\s*([^\t]+)\t(.*?)\t\[(tile|float)\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\]\s*$)");
         const auto m = re.match(out.section('\n', 0, 0));
@@ -257,7 +546,6 @@ bool UmbrielController::matchesKeywords(const ActiveWindowInfo &win, const QStri
 
 void UmbrielController::evaluateWindowRules(bool windowChanged) {
     if (!m_currentWin.valid) return;
-    // Ignore our own Qt settings/menu window
     if (m_currentWin.appId.contains("wl-shimeji-qt", Qt::CaseInsensitive)) {
         return;
     }
@@ -273,14 +561,14 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
             m_inDistraction = true;
             m_inCodingCompanion = false;
             m_lastAlertApp = key;
+            m_lastNoteApp.clear();
 
-            // Perch right at the top edge of the distraction window to stare at the user
-            const int perchX = qBound(130, m_currentWin.rect.center().x(), screen.width() - 130);
-            const int perchY = qBound(165, m_currentWin.rect.top() + 132, screen.height() - 90);
-            sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Watch")
+            const int perchGX = m_currentWin.rect.center().x();
+            const int perchGY = m_currentWin.rect.top() + 132;
+            sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 Watch")
                                .arg(m_primaryMascotId)
-                               .arg(perchX)
-                               .arg(perchY)
+                               .arg(perchGX)
+                               .arg(perchGY)
                                .toUtf8());
 
             if (m_effectsEnabled && m_phaseEffect) {
@@ -292,37 +580,31 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
                 m_primaryMascotId,
                 QStringLiteral("👀 抓到摸鱼啦！当前「%1」\n距休息还有 %2，快回去专注学习~")
                     .arg(displayApp, m_focus->formattedTime()),
-                ToastKind::Warning,
-                0, // persistent until user switches back or dismisses
-                true,
-                perchX,
-                perchY - 130,
-                screen.width(),
-                screen.height());
+                ToastKind::Warning, 0, true, true, false,
+                screen.width() / 2, 140, screen.width(), screen.height());
         }
         return;
     }
 
-    // Left distraction window -> celebrate return to focus!
+    // Left distraction window -> celebrate return!
     if (m_inDistraction) {
         m_inDistraction = false;
         m_lastAlertApp.clear();
-        if (!m_pulseRestoreTimer.isActive()) {
-            restoreUmbrielDefaults();
+        if (!m_pulseRestoreTimer.isActive() && m_borderOverridden) {
+            m_borderOverridden = false;
+            QProcess::startDetached("umbriel", {"config", "unset", "colors.border.focused"});
+            QProcess::startDetached("umbriel", {"config", "unset", "appearance.border_width"});
         }
         if (inStudy) {
-            const int cx = qBound(160, m_currentWin.rect.right() - 110, screen.width() - 160);
-            const int cy = qBound(160, m_currentWin.rect.bottom() - 8, screen.height() - 12);
-            sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Companion")
-                               .arg(m_primaryMascotId)
-                               .arg(cx)
-                               .arg(cy)
-                               .toUtf8());
+            const int cgx = m_currentWin.rect.right() - 105;
+            const int cgy = m_currentWin.rect.bottom() - 8;
+            sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 Companion")
+                               .arg(m_primaryMascotId).arg(cgx).arg(cgy).toUtf8());
             emit toastRequested(
                 m_primaryMascotId,
                 QStringLiteral("✨ 欢迎回到学习！继续保持专注~"),
-                ToastKind::Celebration, 2800, false,
-                cx, cy - 130, screen.width(), screen.height());
+                ToastKind::Celebration, 2800, false, false, false,
+                screen.width() - 180, screen.height() - 160, screen.width(), screen.height());
             if (m_effectsEnabled && m_phaseEffect) {
                 pulseBorder("#a8e6b8ff", 3, 550);
             }
@@ -332,7 +614,26 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
         return;
     }
 
-    // 2. App-aware companion mode: quiet corner companion when coding/terminal
+    // 2. Window-bound sticky note display
+    if (windowChanged) {
+        const QString appKey = m_currentWin.appId.toLower();
+        const QString note = m_stickyNotes.value(appKey);
+        if (!note.isEmpty()) {
+            if (m_lastNoteApp != appKey) {
+                m_lastNoteApp = appKey;
+                emit toastRequested(
+                    m_primaryMascotId,
+                    QStringLiteral("📌 [%1]\n%2").arg(m_currentWin.appId, note),
+                    ToastKind::StickyNote, 0, false, false, false,
+                    screen.width() - 200, screen.height() - 180, screen.width(), screen.height());
+            }
+        } else if (!m_lastNoteApp.isEmpty()) {
+            m_lastNoteApp.clear();
+            emit hideToastRequested(m_primaryMascotId);
+        }
+    }
+
+    // 3. App-aware companion mode: quiet corner companion when coding/terminal
     if (m_appAware && !inBreak && windowChanged) {
         const bool isCoding = matchesKeywords(m_currentWin, m_codingAppsText);
         if (isCoding) {
@@ -341,31 +642,35 @@ void UmbrielController::evaluateWindowRules(bool windowChanged) {
                 m_inCodingCompanion = true;
                 m_codingCompanionCooldown.start();
 
-                const int cornerX = qBound(120, m_currentWin.rect.right() - 95, screen.width() - 100);
-                const int cornerY = qBound(180, m_currentWin.rect.bottom() - 6, screen.height() - 10);
-                sendShimejiCmd(QStringLiteral("PERCH_ID %1 %2 %3 Companion")
-                                   .arg(m_primaryMascotId)
-                                   .arg(cornerX)
-                                   .arg(cornerY)
-                                   .toUtf8());
+                const int cornerGX = m_currentWin.rect.right() - 95;
+                const int cornerGY = m_currentWin.rect.bottom() - 8;
+                sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 Companion")
+                                   .arg(m_primaryMascotId).arg(cornerGX).arg(cornerGY).toUtf8());
 
-                if (!m_codingToastCooldown.isValid() || m_codingToastCooldown.elapsed() > 90000) {
+                if (m_lastNoteApp.isEmpty() &&
+                    (!m_codingToastCooldown.isValid() || m_codingToastCooldown.elapsed() > 90000)) {
                     m_codingToastCooldown.start();
                     emit toastRequested(
                         m_primaryMascotId,
                         QStringLiteral("💻 写代码辛苦啦，我在角落安静陪你~"),
-                        ToastKind::Info, 2800, false,
-                        cornerX, cornerY - 130, screen.width(), screen.height());
+                        ToastKind::Info, 2800, false, false, false,
+                        screen.width() - 180, screen.height() - 160, screen.width(), screen.height());
                 }
             }
         } else if (m_inCodingCompanion) {
             m_inCodingCompanion = false;
-            sendShimejiCmd("BEHAVIOR Wander");
+            if (m_mediaDance && m_media && m_media->isPlaying()) {
+                sendShimejiCmd("BEHAVIOR Dance");
+            } else {
+                sendShimejiCmd("BEHAVIOR Wander");
+            }
         }
     }
 }
 
 void UmbrielController::onFocusStateChanged() {
+    updateSpotlightDim();
+
     const int curPhase = static_cast<int>(m_focus->phase());
     if (curPhase == m_lastPhaseInt) return;
     m_lastPhaseInt = curPhase;
@@ -388,7 +693,7 @@ void UmbrielController::onFocusStateChanged() {
         emit toastRequested(
             m_primaryMascotId,
             QStringLiteral("☕ 休息时间到！出来撒欢啦，你也活动一下吧~"),
-            ToastKind::Celebration, 4200, false,
+            ToastKind::Celebration, 4200, false, false, false,
             screen.width() - 220, screen.height() - 160, screen.width(), screen.height());
     } else {
         if (m_inDistraction) {
@@ -397,6 +702,26 @@ void UmbrielController::onFocusStateChanged() {
         m_inCodingCompanion = false;
         sendShimejiCmd("BEHAVIOR Wander");
         restoreUmbrielDefaults();
+    }
+}
+
+void UmbrielController::onMediaPlayingChanged(bool playing) {
+    if (!m_mediaDance || m_inDistraction || m_inCodingCompanion) return;
+    if (playing) {
+        sendShimejiCmd("BEHAVIOR Dance");
+        if (m_lastNoteApp.isEmpty() && m_media) {
+            const QSize screen = primaryScreenSize();
+            const QString song = m_media->summary();
+            if (!song.isEmpty()) {
+                emit toastRequested(
+                    m_primaryMascotId,
+                    QStringLiteral("🎵 跟着节拍摇摆：%1").arg(song.left(30)),
+                    ToastKind::Info, 2600, false, false, false,
+                    screen.width() - 200, screen.height() - 160, screen.width(), screen.height());
+            }
+        }
+    } else {
+        sendShimejiCmd("BEHAVIOR Wander");
     }
 }
 
@@ -409,10 +734,22 @@ void UmbrielController::onMascotImpact(uint32_t mascotId, const QString &surface
         pulseBorder(color, width, 280);
     }
 
-    if ((!m_inDistraction || mascotId != m_primaryMascotId) && speed > 17.0) {
-        const QString msg = (surface == "floor")
-                                ? QStringLiteral("💫 哎哟！摔了一跤~")
-                                : QStringLiteral("💫 咚！撞到边缘好晕~");
-        emit toastRequested(mascotId, msg, ToastKind::Impact, 1500, false, x, topY, screenW, screenH);
+    if ((!m_inDistraction || mascotId != m_primaryMascotId) && speed > 16.0) {
+        QString msg = QStringLiteral("💫 咚！撞到边缘好晕~");
+        if (surface == "floor") msg = QStringLiteral("💫 哎哟！摔了一跤~");
+        else if (surface == "shelf") msg = QStringLiteral("🐾 咚！弹到下层窗口顶啦~");
+        emit toastRequested(mascotId, msg, ToastKind::Impact, 1500, false, false, false,
+                            x, topY, screenW, screenH);
+    }
+}
+
+void UmbrielController::onMascotDodged(uint32_t mascotId, int x, int topY, int screenW, int screenH) {
+    noteMascotSeen(mascotId);
+    if (!m_inDistraction) {
+        emit toastRequested(
+            mascotId,
+            QStringLiteral("🐾 让让~ 不挡你点按钮！"),
+            ToastKind::Info, 1500, false, false, false,
+            x, topY, screenW, screenH);
     }
 }

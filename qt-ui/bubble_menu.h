@@ -5,11 +5,12 @@
 #include <QWidget>
 
 class FocusManager;
+class MediaController;
 
 class BubbleMenuWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit BubbleMenuWidget(FocusManager *focus, QWidget *parent = nullptr);
+    explicit BubbleMenuWidget(FocusManager *focus, MediaController *media, QWidget *parent = nullptr);
 
     void toggleOrShowAt(uint32_t mascotId, const QString &prototypeName,
                         int anchorX, int topY, int screenW, int screenH);
@@ -19,6 +20,12 @@ signals:
     void openSettingsRequested();
     void summonRequested(const QString &prototypeName);
     void stopAllRequested();
+    void screenshotWindowRequested();
+    void screenshotRegionRequested();
+    void editStickyNoteRequested();
+    void kickScratchpadRequested();
+    void climbSeamRequested();
+    void pushSplitRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -26,11 +33,13 @@ protected:
 
 private slots:
     void refreshFocusUi();
+    void refreshMediaUi();
 
 private:
     void positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow);
 
     FocusManager *m_focus;
+    MediaController *m_media;
     uint32_t m_mascotId = 0;
     QString m_currentProto = "PixelCat";
     bool m_arrowAtBottom = true;
@@ -45,4 +54,8 @@ private:
     QPushButton *m_focusSkipBtn = nullptr;
     QPushButton *m_focusStopBtn = nullptr;
     QWidget *m_focusSubRow = nullptr;
+
+    QWidget *m_mediaBox = nullptr;
+    QLabel *m_mediaLabel = nullptr;
+    QPushButton *m_mediaPlayBtn = nullptr;
 };

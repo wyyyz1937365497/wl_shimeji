@@ -2,6 +2,7 @@
 #include "config_window.h"
 #include "focus_manager.h"
 #include "focus_pill.h"
+#include "media_controller.h"
 #include "pet_toast_bubble.h"
 #include "shimeji_bridge.h"
 #include "theme.h"
@@ -12,6 +13,7 @@
 #include <QDir>
 #include <QHash>
 #include <QIcon>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
@@ -89,8 +91,9 @@ int main(int argc, char *argv[]) {
     app.setQuitOnLastWindowClosed(false);
 
     FocusManager focus;
-    UmbrielController umbriel(&focus);
-    BubbleMenuWidget menu(&focus);
+    MediaController media;
+    UmbrielController umbriel(&focus, &media);
+    BubbleMenuWidget menu(&focus, &media);
     FocusPillWidget pill(&focus);
     QHash<uint32_t, PetToastBubble *> toasts;
     ConfigWindow configWin(&focus, &umbriel);
@@ -101,6 +104,8 @@ int main(int argc, char *argv[]) {
         }
         auto *b = new PetToastBubble(mascotId);
         QObject::connect(b, &PetToastBubble::pauseFocusRequested, &focus, &FocusManager::togglePause);
+        QObject::connect(b, &PetToastBubble::kickScratchpadRequested, &umbriel, &UmbrielController::kickFocusedToScratchpad);
+        QObject::connect(b, &PetToastBubble::restoreSplitRequested, &umbriel, &UmbrielController::restoreSplitLine);
         QObject::connect(b, &PetToastBubble::dismissedByUser, &umbriel, &UmbrielController::dismissDistractionAlert);
         toasts.insert(mascotId, b);
         return b;
@@ -119,8 +124,34 @@ int main(int argc, char *argv[]) {
         configWin.activateWindow();
     };
 
+    auto editStickyNote = [&]() {
+        const QString appId = umbriel.currentWindow().valid
+                                  ? umbriel.currentWindow().appId
+                                  : QStringLiteral("kitty");
+        QInputDialog dlg;
+        dlg.setWindowTitle(QStringLiteral("📌 绑定窗口便利贴"));
+        dlg.setLabelText(QStringLiteral("为窗口「%1」设置随身便利贴（留空删除）：").arg(appId));
+        dlg.setTextValue(umbriel.noteForApp(appId));
+        dlg.setStyleSheet(QStringLiteral(
+            "QDialog { background: %1; color: %2; } "
+            "QLabel { color: %2; } "
+            "QLineEdit { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 6px 10px; } "
+            "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 6px 14px; }")
+                              .arg(NoctaliaTheme::Bg, NoctaliaTheme::TextPrimary,
+                                   NoctaliaTheme::SurfaceContainer, NoctaliaTheme::Border));
+        if (dlg.exec() == QDialog::Accepted) {
+            umbriel.setNoteForApp(appId, dlg.textValue());
+        }
+    };
+
     QObject::connect(&menu, &BubbleMenuWidget::openSettingsRequested, openSettings);
     QObject::connect(&pill, &FocusPillWidget::openSettingsRequested, openSettings);
+    QObject::connect(&menu, &BubbleMenuWidget::screenshotWindowRequested, &umbriel, &UmbrielController::screenshotWindow);
+    QObject::connect(&menu, &BubbleMenuWidget::screenshotRegionRequested, &umbriel, &UmbrielController::screenshotRegion);
+    QObject::connect(&menu, &BubbleMenuWidget::editStickyNoteRequested, editStickyNote);
+    QObject::connect(&menu, &BubbleMenuWidget::kickScratchpadRequested, &umbriel, &UmbrielController::kickFocusedToScratchpad);
+    QObject::connect(&menu, &BubbleMenuWidget::climbSeamRequested, &umbriel, &UmbrielController::climbTilingSeam);
+    QObject::connect(&menu, &BubbleMenuWidget::pushSplitRequested, &umbriel, &UmbrielController::pushSplitLine);
     QObject::connect(&menu, &BubbleMenuWidget::summonRequested, [&](const QString &proto) {
         ShimejiBridge::summonMascot(proto.isEmpty() ? QStringLiteral("PixelCat") : proto);
     });
@@ -132,8 +163,11 @@ int main(int argc, char *argv[]) {
     });
     QObject::connect(&umbriel, &UmbrielController::toastRequested,
                      [&](uint32_t mascotId, const QString &text, UmbrielController::ToastKind kind,
-                         int durationMs, bool showPauseBtn, int anchorX, int topY, int screenW, int screenH) {
-        getOrCreateToast(mascotId)->showToast(text, kind, durationMs, showPauseBtn, anchorX, topY, screenW, screenH);
+                         int durationMs, bool showPauseBtn, bool showKickBtn, bool showRestoreSplitBtn,
+                         int anchorX, int topY, int screenW, int screenH) {
+        getOrCreateToast(mascotId)->showToast(
+            text, kind, durationMs, showPauseBtn, showKickBtn, showRestoreSplitBtn,
+            anchorX, topY, screenW, screenH);
     });
     QObject::connect(&umbriel, &UmbrielController::hideToastRequested, [&](uint32_t mascotId) {
         if (auto *b = toasts.value(mascotId, nullptr)) {
@@ -217,6 +251,17 @@ int main(int argc, char *argv[]) {
                             id,
                             obj.value("surface").toString("edge"),
                             obj.value("speed").toDouble(0.0),
+                            obj.value("x").toInt(960),
+                            topY,
+                            obj.value("screen_w").toInt(1920),
+                            obj.value("screen_h").toInt(1080));
+                    } else if (ev == "dodge") {
+                        const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        const int topY = obj.contains("top_y")
+                                             ? obj.value("top_y").toInt(480)
+                                             : obj.value("y").toInt(540);
+                        umbriel.onMascotDodged(
+                            id,
                             obj.value("x").toInt(960),
                             topY,
                             obj.value("screen_w").toInt(1920),

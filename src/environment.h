@@ -246,5 +246,6 @@ void environment_recalculate_ie_attachement(environment_t* env, bool is_active, 
 void environment_mascot_detach_ie_movers(environment_t* env);
 void environment_notify_qt_impact(struct mascot* mascot, const char* surface_kind, float speed);
 void environment_poll_qt_commands(environment_t* env);
+bool environment_check_tile_shelf(environment_t* env, int32_t x, int32_t prev_mascot_y, int32_t next_mascot_y, int32_t* out_mascot_y);
 
 #endif

@@ -7,6 +7,11 @@
     <Behavior Name="Watch" Frequency="0" Hidden="true" />
     <Behavior Name="Companion" Frequency="0" Hidden="true" />
     <Behavior Name="BreakPlay" Frequency="0" Hidden="true" />
+    <Behavior Name="Dance" Frequency="0" Hidden="true" />
+    <Behavior Name="SeamClimb" Frequency="0" Hidden="true" />
+    <Behavior Name="PushSplit" Frequency="0" Hidden="true" />
+    <Behavior Name="Kick" Frequency="0" Hidden="true" />
+    <Behavior Name="ShelfStand" Frequency="0" Hidden="true" />
 
     <Condition Condition="#{mascot.environment.floor.isOn(mascot.anchor)}">
       <Behavior Name="Stand" Frequency="80" />
