@@ -137,7 +137,8 @@ void UmbrielController::sendShimejiCmd(const QByteArray &cmd) {
 void UmbrielController::applyUmbrielBorder(const QString &hexColor, int width) {
     if (!m_effectsEnabled) return;
     m_borderOverridden = true;
-    QProcess::startDetached("umbriel", {"config", "set", "colors.border.focused", hexColor});
+    const QString tomlColor = QStringLiteral("\"%1\"").arg(hexColor);
+    QProcess::startDetached("umbriel", {"config", "set", "colors.border.focused", tomlColor});
     QProcess::startDetached("umbriel", {"config", "set", "appearance.border_width", QString::number(width)});
 }
 
