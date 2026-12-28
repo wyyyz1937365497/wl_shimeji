@@ -2,6 +2,7 @@
 #include "focus_manager.h"
 #include "shimeji_bridge.h"
 #include "theme.h"
+#include "umbriel_controller.h"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -12,8 +13,8 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
-ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
-    : QDialog(parent), m_focus(focus) {
+ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWidget *parent)
+    : QDialog(parent), m_focus(focus), m_umbriel(umbriel) {
     setWindowTitle(QStringLiteral("设置 · wl_shimeji"));
     resize(860, 620);
 
@@ -44,6 +45,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
     connect(applyAllBtn, &QPushButton::clicked, this, [this]() {
         onSaveShimejiConfig();
         onSaveFocusConfig();
+        onSaveUmbrielConfig();
     });
 
     auto *stopBtn = new QPushButton(QStringLiteral("关闭桌宠"), topBar);
@@ -88,6 +90,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
         QStringLiteral("🐾   桌宠外观"),
         QStringLiteral("🧲   物理与交互"),
         QStringLiteral("🎯   专注模式"),
+        QStringLiteral("🧩   窗口与联动"),
         QStringLiteral("🖼   形象与 PNG"),
     };
 
@@ -117,6 +120,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
     m_stack->addWidget(buildAppearancePage());
     m_stack->addWidget(buildPhysicsPage());
     m_stack->addWidget(buildFocusPage());
+    m_stack->addWidget(buildWindowIntegrationPage());
     m_stack->addWidget(buildMascotsPage());
 
     bodyLayout->addWidget(sidebar);
@@ -136,7 +140,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
             background-color: transparent;
             border: none;
         }
-        QLineEdit#searchInput {
+        QLineEdit#searchInput, QLineEdit#settingInput {
             background-color: %3;
             color: %2;
             border: 1px solid %4;
@@ -144,7 +148,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
             padding: 6px 12px;
             font-size: 12px;
         }
-        QLineEdit#searchInput:focus {
+        QLineEdit#searchInput:focus, QLineEdit#settingInput:focus {
             border-color: %5;
         }
         QPushButton[navBtn="true"] {
@@ -282,6 +286,14 @@ ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
         NoctaliaTheme::TextSecondary));
 
     connect(m_focus, &FocusManager::stateChanged, this, &ConfigWindow::refreshFocusSummary);
+    connect(m_umbriel, &UmbrielController::activeWindowChanged, this, [this](const ActiveWindowInfo &win) {
+        if (!m_activeWinLabel) return;
+        m_activeWinLabel->setText(
+            QStringLiteral("当前焦点窗口：%1  ·  %2  (%3×%4)")
+                .arg(win.appId, win.title.left(34))
+                .arg(win.rect.width())
+                .arg(win.rect.height()));
+    });
     selectNav(0);
     reloadAll();
 }
@@ -528,6 +540,78 @@ QWidget *ConfigWindow::buildFocusPage() {
     return wrapPage(QStringLiteral("🎯  专注模式"), {liveCard, paramCard});
 }
 
+QWidget *ConfigWindow::buildWindowIntegrationPage() {
+    auto *antiCard = new NoctaliaCard(QStringLiteral("防摸鱼监督（50 分钟专注学习期）"), this);
+
+    m_activeWinLabel = new QLabel(QStringLiteral("正在连接 Umbriel 合成器监听当前窗口..."), antiCard);
+    m_activeWinLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px; padding-bottom: 4px;").arg(NoctaliaTheme::Primary));
+    antiCard->addWidget(m_activeWinLabel);
+
+    m_antiDistractionSwitch = new NoctaliaSwitch(antiCard);
+    antiCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("启用防摸鱼提醒与窗口顶盯梢"),
+        QStringLiteral("学习期间切到黑名单窗口时，桌宠立刻跳到窗口顶部盯着你并弹警告气泡"),
+        m_antiDistractionSwitch, antiCard));
+
+    m_blacklistEdit = new QLineEdit(antiCard);
+    m_blacklistEdit->setObjectName("settingInput");
+    m_blacklistEdit->setMinimumWidth(290);
+    m_blacklistEdit->setPlaceholderText(QStringLiteral("wechat, bilibili, steam, youtube..."));
+    antiCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("摸鱼黑名单关键词"),
+        QStringLiteral("逗号分隔，同时匹配应用 ID 与窗口标题（不区分大小写）"),
+        m_blacklistEdit, antiCard));
+
+    auto *appCard = new NoctaliaCard(QStringLiteral("按应用自动切换陪伴状态"), this);
+
+    m_appAwareSwitch = new NoctaliaSwitch(appCard);
+    appCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("写代码安静陪伴 / 休息主动撒欢"),
+        QStringLiteral("在代码编辑器或终端工作时趴在角落安静陪伴；进入 10 分钟休息时段自动出来撒欢"),
+        m_appAwareSwitch, appCard));
+
+    m_codingAppsEdit = new QLineEdit(appCard);
+    m_codingAppsEdit->setObjectName("settingInput");
+    m_codingAppsEdit->setMinimumWidth(290);
+    m_codingAppsEdit->setPlaceholderText(QStringLiteral("antigravity, kitty, code, neovim..."));
+    appCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("写代码 / 终端应用关键词"),
+        QStringLiteral("匹配这些应用时，桌宠自动进入角落安静陪伴模式"),
+        m_codingAppsEdit, appCard));
+
+    auto *fxCard = new NoctaliaCard(QStringLiteral("Umbriel 视觉特效联动"), this);
+
+    m_effectsSwitch = new NoctaliaSwitch(fxCard);
+    fxCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("启用 Umbriel 边框与视觉联动"),
+        QStringLiteral("通过 umbriel config 实时驱动聚焦窗口边框闪烁与变色（结束后自动还原）"),
+        m_effectsSwitch, fxCard));
+
+    m_impactEffectSwitch = new NoctaliaSwitch(fxCard);
+    fxCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("重砸边缘触发边框闪烁"),
+        QStringLiteral("用力甩飞桌宠撞到屏幕边缘或落地时，窗口边框高亮闪烁一下"),
+        m_impactEffectSwitch, fxCard));
+
+    m_phaseEffectSwitch = new NoctaliaSwitch(fxCard);
+    fxCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("专注阶段切换 & 摸鱼红框警示"),
+        QStringLiteral("开始学习闪淡紫、进入休息闪薄荷绿、摸鱼期间亮玫瑰红警示边框"),
+        m_phaseEffectSwitch, fxCard));
+
+    auto *testBtn = new QPushButton(QStringLiteral("✨ 测试边框特效脉冲"), fxCard);
+    testBtn->setObjectName("outlinedBtn");
+    testBtn->setCursor(Qt::PointingHandCursor);
+    connect(testBtn, &QPushButton::clicked, m_umbriel, &UmbrielController::testEffectPulse);
+    fxCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("即时预览"),
+        QStringLiteral("点击立即向 Umbriel 发送一次淡紫边框脉冲并自动还原"),
+        testBtn, fxCard));
+
+    return wrapPage(QStringLiteral("🧩  窗口与联动"), {antiCard, appCard, fxCard});
+}
+
 QWidget *ConfigWindow::buildMascotsPage() {
     auto *card = new NoctaliaCard(QStringLiteral("已导入的桌宠原型"), this);
 
@@ -636,6 +720,22 @@ void ConfigWindow::reloadAll() {
     m_cornerSeg->setCurrentIndex(static_cast<int>(m_focus->pillCorner()));
     refreshFocusSummary();
 
+    m_antiDistractionSwitch->setChecked(m_umbriel->antiDistractionEnabled());
+    m_blacklistEdit->setText(m_umbriel->blacklistText());
+    m_appAwareSwitch->setChecked(m_umbriel->appAwareEnabled());
+    m_codingAppsEdit->setText(m_umbriel->codingAppsText());
+    m_effectsSwitch->setChecked(m_umbriel->effectsEnabled());
+    m_impactEffectSwitch->setChecked(m_umbriel->impactEffectEnabled());
+    m_phaseEffectSwitch->setChecked(m_umbriel->phaseEffectEnabled());
+    if (m_umbriel->currentWindow().valid) {
+        const auto &win = m_umbriel->currentWindow();
+        m_activeWinLabel->setText(
+            QStringLiteral("当前焦点窗口：%1  ·  %2  (%3×%4)")
+                .arg(win.appId, win.title.left(34))
+                .arg(win.rect.width())
+                .arg(win.rect.height()));
+    }
+
     reloadPrototypes();
 }
 
@@ -694,6 +794,16 @@ void ConfigWindow::onSaveFocusConfig() {
     m_focus->setNotifyEnabled(m_notifySwitch->isChecked());
     m_focus->setPillCorner(static_cast<FocusManager::PillCorner>(m_cornerSeg->currentIndex()));
     refreshFocusSummary();
+}
+
+void ConfigWindow::onSaveUmbrielConfig() {
+    m_umbriel->setAntiDistractionEnabled(m_antiDistractionSwitch->isChecked());
+    m_umbriel->setBlacklistText(m_blacklistEdit->text());
+    m_umbriel->setAppAwareEnabled(m_appAwareSwitch->isChecked());
+    m_umbriel->setCodingAppsText(m_codingAppsEdit->text());
+    m_umbriel->setEffectsEnabled(m_effectsSwitch->isChecked());
+    m_umbriel->setImpactEffectEnabled(m_impactEffectSwitch->isChecked());
+    m_umbriel->setPhaseEffectEnabled(m_phaseEffectSwitch->isChecked());
 }
 
 void ConfigWindow::refreshFocusSummary() {

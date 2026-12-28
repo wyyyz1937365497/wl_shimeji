@@ -1411,6 +1411,31 @@ static void mascot_notify_qt_move(environment_subsurface_t *surface,
   }
 }
 
+void environment_notify_qt_impact(struct mascot *mascot,
+                                  const char *surface_kind, float speed) {
+  if (!mascot || !mascot->subsurface || !mascot->environment)
+    return;
+  static uint64_t last_impact_ms = 0;
+  uint64_t now = env_monotonic_ms();
+  if ((now - last_impact_ms) < 350)
+    return;
+  last_impact_ms = now;
+
+  char payload[256];
+  int32_t dx = mascot->subsurface->x;
+  int32_t dy = mascot->subsurface->y;
+  int32_t top_y = env_subsurface_top_y(mascot->subsurface, dy);
+  int32_t sw = environment_screen_width(mascot->environment);
+  int32_t sh = environment_screen_height(mascot->environment);
+  int len = snprintf(
+      payload, sizeof(payload),
+      "{\"event\":\"impact\",\"mascot_id\":%u,\"surface\":\"%s\",\"speed\":%.1f,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot->id, surface_kind ? surface_kind : "edge", speed, dx, dy, top_y, sw, sh);
+  if (len > 0) {
+    env_send_qt_ipc(payload, (size_t)len);
+  }
+}
+
 static void env_finalize_throw_velocity(environment_pointer_t *env_pointer) {
   if (!env_pointer)
     return;
@@ -4677,5 +4702,86 @@ void environment_mascot_detach_ie_movers(environment_t *env) {
         mascot->state == mascot_state_ie_walk ||
         mascot->state == mascot_state_ie_throw)
       mascot_set_behavior(mascot, mascot->prototype->fall_behavior);
+  }
+}
+
+void environment_poll_qt_commands(environment_t *env) {
+  if (!env)
+    return;
+  static int cmd_fd = -1;
+  if (cmd_fd < 0) {
+    const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+    if (!runtime_dir || !runtime_dir[0])
+      runtime_dir = "/tmp";
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/wl-shimeji-cmd.sock",
+             runtime_dir);
+    unlink(addr.sun_path);
+    cmd_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (cmd_fd < 0)
+      return;
+    if (bind(cmd_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+      close(cmd_fd);
+      cmd_fd = -1;
+      return;
+    }
+  }
+
+  char buf[512];
+  for (int iter = 0; iter < 16; iter++) {
+    ssize_t n = recv(cmd_fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+    if (n <= 0)
+      break;
+    buf[n] = '\0';
+
+    int active = 0, x = 0, y = 0, w = 0, h = 0;
+    char beh_name[128] = {0};
+
+    if (sscanf(buf, "ACTIVE_WINDOW %d %d %d %d %d", &active, &x, &y, &w, &h) == 5) {
+      struct bounding_box box = {
+          .type = OUTER_COLLISION,
+          .x = x,
+          .y = y,
+          .width = w,
+          .height = h};
+      environment_set_active_ie(active != 0, box);
+    } else if (sscanf(buf, "PERCH %d %d %127s", &x, &y, beh_name) == 3) {
+      pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+      for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {
+        struct mascot *mascot = list_get(env->mascot_manager.referenced_mascots, i);
+        if (!mascot || mascot->dragged)
+          continue;
+        pthread_scoped_lock(tick_lock, &mascot->tick_lock);
+        const struct mascot_behavior *beh =
+            mascot_prototype_behavior_by_name(mascot->prototype, beh_name);
+        if (!beh)
+          beh = mascot_prototype_behavior_by_name(mascot->prototype, "Stand");
+        if (beh) {
+          mascot->X->value.i = x;
+          mascot->Y->value.i = yconv(env, y);
+          environment_subsurface_set_position(mascot->subsurface, x, y);
+          mascot_set_behavior(mascot, beh);
+          mascot_notify_qt_move(mascot->subsurface, x, y, true);
+        }
+        break;
+      }
+    } else if (sscanf(buf, "BEHAVIOR %127s", beh_name) == 1) {
+      pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+      for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count; i++) {
+        struct mascot *mascot = list_get(env->mascot_manager.referenced_mascots, i);
+        if (!mascot || mascot->dragged)
+          continue;
+        pthread_scoped_lock(tick_lock, &mascot->tick_lock);
+        const struct mascot_behavior *beh =
+            mascot_prototype_behavior_by_name(mascot->prototype, beh_name);
+        if (beh) {
+          mascot_set_behavior(mascot, beh);
+          mascot_notify_qt_move(mascot->subsurface, mascot->subsurface->x,
+                                mascot->subsurface->y, true);
+        }
+        break;
+      }
+    }
   }
 }

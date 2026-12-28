@@ -244,5 +244,7 @@ bool environment_ie_is_active();
 struct bounding_box environment_get_active_ie(environment_t* environment);
 void environment_recalculate_ie_attachement(environment_t* env, bool is_active, struct bounding_box geometry);
 void environment_mascot_detach_ie_movers(environment_t* env);
+void environment_notify_qt_impact(struct mascot* mascot, const char* surface_kind, float speed);
+void environment_poll_qt_commands(environment_t* env);
 
 #endif

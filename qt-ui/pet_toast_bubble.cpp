@@ -1,0 +1,216 @@
+#include "pet_toast_bubble.h"
+#include "theme.h"
+
+#include <LayerShellQt/Window>
+#include <QHBoxLayout>
+#include <QPainter>
+#include <QPainterPath>
+#include <QVBoxLayout>
+#include <QWindow>
+
+PetToastBubble::PetToastBubble(QWidget *parent) : QWidget(parent) {
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setMaximumWidth(310);
+
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(14, 10, 14, 18);
+    outer->setSpacing(8);
+
+    m_label = new QLabel(this);
+    m_label->setWordWrap(true);
+    m_label->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px; font-weight: 600;").arg(NoctaliaTheme::TextPrimary));
+    outer->addWidget(m_label);
+
+    m_btnRow = new QWidget(this);
+    auto *row = new QHBoxLayout(m_btnRow);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(6);
+
+    m_okBtn = new QPushButton(QStringLiteral("马上回去学习"), m_btnRow);
+    m_okBtn->setCursor(Qt::PointingHandCursor);
+    m_okBtn->setObjectName("toastPrimaryBtn");
+    connect(m_okBtn, &QPushButton::clicked, this, [this]() {
+        hide();
+        emit dismissedByUser();
+    });
+
+    m_pauseBtn = new QPushButton(QStringLiteral("暂停专注"), m_btnRow);
+    m_pauseBtn->setCursor(Qt::PointingHandCursor);
+    m_pauseBtn->setObjectName("toastGhostBtn");
+    connect(m_pauseBtn, &QPushButton::clicked, this, [this]() {
+        hide();
+        emit pauseFocusRequested();
+    });
+
+    row->addWidget(m_okBtn);
+    row->addWidget(m_pauseBtn);
+    m_btnRow->setVisible(false);
+    outer->addWidget(m_btnRow);
+
+    setStyleSheet(QStringLiteral(R"(
+        QPushButton#toastPrimaryBtn {
+            background: %1;
+            color: %2;
+            border: none;
+            border-radius: 8px;
+            padding: 5px 10px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        QPushButton#toastPrimaryBtn:hover {
+            background: %3;
+        }
+        QPushButton#toastGhostBtn {
+            background: %4;
+            color: %5;
+            border: 1px solid %6;
+            border-radius: 8px;
+            padding: 5px 10px;
+            font-size: 11px;
+        }
+        QPushButton#toastGhostBtn:hover {
+            background: %7;
+        }
+    )").arg(
+        NoctaliaTheme::Primary,
+        NoctaliaTheme::OnPrimary,
+        NoctaliaTheme::PrimaryHover,
+        NoctaliaTheme::SurfaceContainer,
+        NoctaliaTheme::TextPrimary,
+        NoctaliaTheme::Border,
+        NoctaliaTheme::SurfaceHover));
+
+    m_autoHideTimer.setSingleShot(true);
+    connect(&m_autoHideTimer, &QTimer::timeout, this, &QWidget::hide);
+}
+
+void PetToastBubble::positionLayer(int anchorX, int topY, int screenW, int screenH, bool initialShow) {
+    if (screenW <= 0) screenW = 1920;
+    if (screenH <= 0) screenH = 1080;
+
+    const int w = width();
+    const int h = height();
+
+    int left = anchorX - w / 2;
+    left = qBound(12, left, qMax(12, screenW - w - 12));
+
+    bool arrowBottom = true;
+    int top = topY - h - 8;
+    if (top < 12) {
+        top = qMin(topY + 146, qMax(12, screenH - h - 12));
+        arrowBottom = false;
+    }
+
+    if (!initialShow && left == m_lastLeft && top == m_lastTop && arrowBottom == m_arrowAtBottom) {
+        return;
+    }
+
+    const bool arrowChanged = (arrowBottom != m_arrowAtBottom);
+    m_arrowAtBottom = arrowBottom;
+    m_lastLeft = left;
+    m_lastTop = top;
+
+    winId();
+    if (QWindow *win = windowHandle()) {
+        if (auto *lw = LayerShellQt::Window::get(win)) {
+            if (initialShow) {
+                lw->setLayer(LayerShellQt::Window::LayerOverlay);
+                lw->setAnchors(
+                    LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
+                    LayerShellQt::Window::AnchorLeft);
+                lw->setExclusiveZone(-1);
+                lw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+                lw->setActivateOnShow(false);
+                lw->setScope(QStringLiteral("wl-shimeji-toast"));
+            }
+            lw->setMargins(QMargins(left, top, 0, 0));
+        }
+        if (!initialShow) {
+            win->requestUpdate();
+        }
+    }
+
+    if (arrowChanged) {
+        update();
+    }
+}
+
+void PetToastBubble::showToast(const QString &text, UmbrielController::ToastKind kind,
+                               int durationMs, bool showPauseBtn,
+                               int anchorX, int topY, int screenW, int screenH) {
+    m_autoHideTimer.stop();
+    m_kind = kind;
+    m_label->setText(text);
+    m_btnRow->setVisible(showPauseBtn);
+    adjustSize();
+
+    const bool alreadyVisible = isVisible();
+    if (!alreadyVisible) {
+        m_lastLeft = -1;
+        m_lastTop = -1;
+        positionLayer(anchorX, topY, screenW, screenH, true);
+        show();
+    } else {
+        positionLayer(anchorX, topY, screenW, screenH, false);
+    }
+    update();
+
+    if (durationMs > 0) {
+        m_autoHideTimer.start(durationMs);
+    }
+}
+
+void PetToastBubble::followMascot(int anchorX, int topY, int screenW, int screenH) {
+    if (!isVisible()) return;
+    positionLayer(anchorX, topY, screenW, screenH, false);
+}
+
+void PetToastBubble::hideToast() {
+    m_autoHideTimer.stop();
+    hide();
+}
+
+void PetToastBubble::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const int tailH = 8;
+    const QRectF rectBox = m_arrowAtBottom
+                               ? QRectF(1.5, 1.5, width() - 3.0, height() - tailH - 3.0)
+                               : QRectF(1.5, tailH + 1.5, width() - 3.0, height() - tailH - 3.0);
+
+    QPainterPath path;
+    path.addRoundedRect(rectBox, 13, 13);
+
+    const qreal cx = width() / 2.0;
+    QPainterPath tail;
+    if (m_arrowAtBottom) {
+        const qreal by = rectBox.bottom();
+        tail.moveTo(cx - 7, by - 1);
+        tail.lineTo(cx, by + tailH);
+        tail.lineTo(cx + 7, by - 1);
+        tail.closeSubpath();
+    } else {
+        const qreal ty = rectBox.top();
+        tail.moveTo(cx - 7, ty + 1);
+        tail.lineTo(cx, ty - tailH);
+        tail.lineTo(cx + 7, ty + 1);
+        tail.closeSubpath();
+    }
+    path = path.united(tail);
+
+    QColor borderCol = NoctaliaTheme::borderColor(220);
+    if (m_kind == UmbrielController::ToastKind::Warning) {
+        borderCol = QColor(242, 139, 159, 220);
+    } else if (m_kind == UmbrielController::ToastKind::Celebration) {
+        borderCol = QColor(168, 230, 184, 210);
+    } else if (m_kind == UmbrielController::ToastKind::Impact) {
+        borderCol = QColor(214, 180, 252, 220);
+    }
+
+    p.setBrush(NoctaliaTheme::bgColor(244));
+    p.setPen(QPen(borderCol, 1.6));
+    p.drawPath(path);
+}

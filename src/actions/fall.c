@@ -167,16 +167,28 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
 
         // Elastic bounce on walls, ceiling, and fast floor impact
         if (hit_border == environment_border_type_wall && fabsf(mascot->VelocityX->value.f) > 2.5f) {
+            float impact_spd = fabsf(mascot->VelocityX->value.f);
+            if (impact_spd > 12.0f) {
+                environment_notify_qt_impact(mascot, "wall", impact_spd);
+            }
             mascot->VelocityX->value.f = -mascot->VelocityX->value.f * 0.62f;
             mascot->VelocityY->value.f *= 0.92f;
             mascot->X->value.i += (mascot->VelocityX->value.f > 0.0f) ? 2 : -2;
             mascot->action_duration = tick + 8;
         } else if (hit_border == environment_border_type_ceiling && mascot->VelocityY->value.f < -2.5f) {
+            float impact_spd = fabsf(mascot->VelocityY->value.f);
+            if (impact_spd > 12.0f) {
+                environment_notify_qt_impact(mascot, "ceiling", impact_spd);
+            }
             mascot->VelocityY->value.f = -mascot->VelocityY->value.f * 0.50f;
             mascot->VelocityX->value.f *= 0.90f;
             mascot->Y->value.i -= 2;
             mascot->action_duration = tick + 8;
         } else if (hit_border == environment_border_type_floor && mascot->VelocityY->value.f > 9.0f) {
+            float impact_spd = mascot->VelocityY->value.f;
+            if (impact_spd > 15.0f) {
+                environment_notify_qt_impact(mascot, "floor", impact_spd);
+            }
             mascot->VelocityY->value.f = -mascot->VelocityY->value.f * 0.42f;
             mascot->VelocityX->value.f *= 0.78f;
             mascot->Y->value.i += 2;

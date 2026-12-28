@@ -4,6 +4,9 @@
     <Behavior Name="Fall" Frequency="0" Hidden="true" />
     <Behavior Name="Dragged" Frequency="0" Hidden="true" />
     <Behavior Name="Thrown" Frequency="0" Hidden="true" />
+    <Behavior Name="Watch" Frequency="0" Hidden="true" />
+    <Behavior Name="Companion" Frequency="0" Hidden="true" />
+    <Behavior Name="BreakPlay" Frequency="0" Hidden="true" />
 
     <Condition Condition="#{mascot.environment.floor.isOn(mascot.anchor)}">
       <Behavior Name="Stand" Frequency="80" />

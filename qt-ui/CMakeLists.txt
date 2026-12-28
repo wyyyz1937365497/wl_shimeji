@@ -20,6 +20,10 @@ add_executable(wl-shimeji-qt
     bubble_menu.cpp
     focus_pill.h
     focus_pill.cpp
+    pet_toast_bubble.h
+    pet_toast_bubble.cpp
+    umbriel_controller.h
+    umbriel_controller.cpp
     config_window.h
     config_window.cpp
 )

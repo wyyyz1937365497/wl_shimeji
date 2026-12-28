@@ -378,6 +378,7 @@ void* mascot_manager_thread(void* arg)
             environment_t* environment = list_get(server_state.environments, i);
             if (!environment) continue;
             c--;
+            environment_poll_qt_commands(environment);
             // environment_pre_tick(environment, tick);
             environment_tick(environment, tick);
             environment_commit(environment);

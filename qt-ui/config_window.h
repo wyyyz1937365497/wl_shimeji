@@ -12,17 +12,19 @@
 #include <QStackedWidget>
 
 class FocusManager;
+class UmbrielController;
 
 class ConfigWindow : public QDialog {
     Q_OBJECT
 public:
-    explicit ConfigWindow(FocusManager *focus, QWidget *parent = nullptr);
+    explicit ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWidget *parent = nullptr);
 
     void reloadAll();
 
 private slots:
     void onSaveShimejiConfig();
     void onSaveFocusConfig();
+    void onSaveUmbrielConfig();
     void onSummonSelected();
     void onImportPng();
     void onImportArchive();
@@ -34,11 +36,13 @@ private:
     QWidget *buildAppearancePage();
     QWidget *buildPhysicsPage();
     QWidget *buildFocusPage();
+    QWidget *buildWindowIntegrationPage();
     QWidget *buildMascotsPage();
     void selectNav(int index);
     void reloadPrototypes();
 
     FocusManager *m_focus;
+    UmbrielController *m_umbriel;
 
     QLineEdit *m_searchInput = nullptr;
     QList<QPushButton *> m_navButtons;
@@ -76,4 +80,14 @@ private:
     // Mascots controls
     QListWidget *m_protoList = nullptr;
     QLabel *m_mascotStatusLabel = nullptr;
+
+    // Umbriel window integration controls
+    QLabel *m_activeWinLabel = nullptr;
+    NoctaliaSwitch *m_antiDistractionSwitch = nullptr;
+    QLineEdit *m_blacklistEdit = nullptr;
+    NoctaliaSwitch *m_appAwareSwitch = nullptr;
+    QLineEdit *m_codingAppsEdit = nullptr;
+    NoctaliaSwitch *m_effectsSwitch = nullptr;
+    NoctaliaSwitch *m_impactEffectSwitch = nullptr;
+    NoctaliaSwitch *m_phaseEffectSwitch = nullptr;
 };

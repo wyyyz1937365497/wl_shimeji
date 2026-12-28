@@ -2,8 +2,10 @@
 #include "config_window.h"
 #include "focus_manager.h"
 #include "focus_pill.h"
+#include "pet_toast_bubble.h"
 #include "shimeji_bridge.h"
 #include "theme.h"
+#include "umbriel_controller.h"
 
 #include <QAction>
 #include <QApplication>
@@ -86,9 +88,11 @@ int main(int argc, char *argv[]) {
     app.setQuitOnLastWindowClosed(false);
 
     FocusManager focus;
+    UmbrielController umbriel(&focus);
     BubbleMenuWidget menu(&focus);
     FocusPillWidget pill(&focus);
-    ConfigWindow configWin(&focus);
+    PetToastBubble toast;
+    ConfigWindow configWin(&focus, &umbriel);
 
     auto openSettings = [&]() {
         configWin.reloadAll();
@@ -104,8 +108,14 @@ int main(int argc, char *argv[]) {
     });
     QObject::connect(&menu, &BubbleMenuWidget::stopAllRequested, [&]() {
         menu.hide();
+        toast.hideToast();
+        umbriel.restoreUmbrielDefaults();
         ShimejiBridge::stopOverlay();
     });
+    QObject::connect(&umbriel, &UmbrielController::toastRequested, &toast, &PetToastBubble::showToast);
+    QObject::connect(&umbriel, &UmbrielController::hideToastRequested, &toast, &PetToastBubble::hideToast);
+    QObject::connect(&toast, &PetToastBubble::pauseFocusRequested, &focus, &FocusManager::togglePause);
+    QObject::connect(&toast, &PetToastBubble::dismissedByUser, &umbriel, &UmbrielController::dismissDistractionAlert);
 
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         auto *tray = new QSystemTrayIcon(makeTrayIcon(), &app);
@@ -164,8 +174,20 @@ int main(int argc, char *argv[]) {
                         const int topY = obj.contains("top_y")
                                              ? obj.value("top_y").toInt(480)
                                              : obj.value("y").toInt(540);
-                        menu.followMascot(
+                        const int mx = obj.value("x").toInt(960);
+                        const int sw = obj.value("screen_w").toInt(1920);
+                        const int sh = obj.value("screen_h").toInt(1080);
+                        menu.followMascot(id, mx, topY, sw, sh);
+                        toast.followMascot(mx, topY, sw, sh);
+                    } else if (ev == "impact") {
+                        const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        const int topY = obj.contains("top_y")
+                                             ? obj.value("top_y").toInt(480)
+                                             : obj.value("y").toInt(540);
+                        umbriel.onMascotImpact(
                             id,
+                            obj.value("surface").toString("edge"),
+                            obj.value("speed").toDouble(0.0),
                             obj.value("x").toInt(960),
                             topY,
                             obj.value("screen_w").toInt(1920),
@@ -190,6 +212,7 @@ int main(int argc, char *argv[]) {
     }
 
     int ret = app.exec();
+    umbriel.restoreUmbrielDefaults();
     if (sockFd >= 0) {
         close(sockFd);
         unlink(sockPath.constData());

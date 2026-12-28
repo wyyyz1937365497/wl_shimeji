@@ -83,5 +83,35 @@
       <ActionReference Name="EatCore" Duration="140" />
       <ActionReference Name="HappyCore" Duration="60" />
     </Action>
+
+    <Action Name="WatchCore" Type="Stay">
+      <Animation>
+        <Pose Image="/idle_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="24" />
+        <Pose Image="/idle_3.png" ImageAnchor="70,130" Velocity="0,0" Duration="6" />
+        <Pose Image="/idle_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="24" />
+      </Animation>
+    </Action>
+
+    <Action Name="CompanionCore" Type="Stay">
+      <Animation>
+        <Pose Image="/sleep_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="45" />
+        <Pose Image="/sleep_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="45" />
+      </Animation>
+    </Action>
+
+    <Action Name="Watch" Type="Sequence">
+      <ActionReference Name="WatchCore" Duration="600" />
+    </Action>
+
+    <Action Name="Companion" Type="Sequence">
+      <ActionReference Name="CompanionCore" Duration="900" />
+    </Action>
+
+    <Action Name="BreakPlay" Type="Sequence">
+      <ActionReference Name="HappyCore" Duration="50" />
+      <ActionReference Name="WalkCore" Duration="110" TargetX="#{Math.floor(Math.random() * (mascot.environment.workArea.width - 160)) + 80}" />
+      <ActionReference Name="EatCore" Duration="80" />
+      <ActionReference Name="HappyCore" Duration="50" />
+    </Action>
   </ActionList>
 </Mascot>

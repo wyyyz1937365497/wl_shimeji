@@ -230,6 +230,21 @@ bool ShimejiBridge::importSinglePng(const QString &pngPath, const QString &masco
       <ActionReference Name="WalkCore" Duration="120" TargetX="#{Math.floor(Math.random() * (mascot.environment.workArea.width - 160)) + 80}" />
       <ActionReference Name="StandCore" Duration="100" />
     </Action>
+    <Action Name="PerchCore" Type="Stay">
+      <Animation>
+        <Pose Image="/idle.png" ImageRight="/idle_right.png" ImageAnchor="%1" Velocity="0,0" Duration="40" />
+      </Animation>
+    </Action>
+    <Action Name="Watch" Type="Sequence">
+      <ActionReference Name="PerchCore" Duration="600" />
+    </Action>
+    <Action Name="Companion" Type="Sequence">
+      <ActionReference Name="PerchCore" Duration="900" />
+    </Action>
+    <Action Name="BreakPlay" Type="Sequence">
+      <ActionReference Name="WalkCore" Duration="120" TargetX="#{Math.floor(Math.random() * (mascot.environment.workArea.width - 160)) + 80}" />
+      <ActionReference Name="StandCore" Duration="60" />
+    </Action>
   </ActionList>
 </Mascot>
 )").arg(anchor);
@@ -240,6 +255,9 @@ bool ShimejiBridge::importSinglePng(const QString &pngPath, const QString &masco
     <Behavior Name="Fall" Frequency="0" Hidden="true" />
     <Behavior Name="Dragged" Frequency="0" Hidden="true" />
     <Behavior Name="Thrown" Frequency="0" Hidden="true" />
+    <Behavior Name="Watch" Frequency="0" Hidden="true" />
+    <Behavior Name="Companion" Frequency="0" Hidden="true" />
+    <Behavior Name="BreakPlay" Frequency="0" Hidden="true" />
     <Condition Condition="#{mascot.environment.floor.isOn(mascot.anchor)}">
       <Behavior Name="Stand" Frequency="90" />
       <Behavior Name="Wander" Frequency="120" />
