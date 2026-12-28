@@ -1189,16 +1189,19 @@ static void on_pointer_frame(void *data, struct wl_pointer *pointer) {
           environment_subsurface_get_mascot(env_pointer->grabbed_subsurface);
       if (mascot && (config_get_allow_dragging_multihead() ||
                      config_get_unified_outputs())) {
-        int32_t diffx, diffy;
-        environment_global_coordinates_delta(env, new_env, &diffx, &diffy);
+        env_pointer->x = wl_fixed_to_int(env_pointer->frame.surface_local_x);
+        env_pointer->y = wl_fixed_to_int(env_pointer->frame.surface_local_y);
+        env_pointer->last_drag_x = env_pointer->x;
+        env_pointer->last_drag_y = env_pointer->y;
+        env_pointer->last_drag_ms = env_monotonic_ms();
+
         int32_t newx = env_pointer->x + env_pointer->grabbed_subsurface->drag_offset_x;
         int32_t newy = env_pointer->y + env_pointer->grabbed_subsurface->drag_offset_y;
 
-        mascot_moved(mascot, newx, yconv(new_env, newy));
-        mascot_apply_environment_position_diff(
-            mascot, diffx, diffy, DIFF_HORIZONTAL_MOVE | DIFF_VERTICAL_MOVE,
-            new_env);
         mascot_environment_changed(mascot, new_env);
+        mascot_moved(mascot, newx, yconv(new_env, newy));
+        environment_subsurface_set_position(env_pointer->grabbed_subsurface, newx, newy);
+        environment_commit(new_env);
         env_pointer->frame.mask &= ~EVENT_FRAME_MOTIONS;
       }
       env = new_env;
@@ -1797,8 +1800,6 @@ static void environment_on_pointer_enter(void *data, struct wl_pointer *pointer,
                                          wl_fixed_t x, wl_fixed_t y) {
   UNUSED(serial);
   UNUSED(pointer);
-  UNUSED(x);
-  UNUSED(y);
   environment_pointer_t *env_pointer = (environment_pointer_t *)data;
   if (!env_pointer) {
     ERROR("Critical! No pointer in environment_on_pointer_enter!");
@@ -1811,6 +1812,8 @@ static void environment_on_pointer_enter(void *data, struct wl_pointer *pointer,
     return;
   }
 
+  env_pointer->x = wl_fixed_to_int(x);
+  env_pointer->y = wl_fixed_to_int(y);
   environment_pointer_apply_cursor(env_pointer, -1);
 }
 
@@ -3647,6 +3650,7 @@ bool environment_migrate_subsurface(environment_subsurface_t *surface,
     return true;
 
   const struct mascot_pose *pose = environment_subsurface_get_pose(surface);
+  environment_t *old_env = surface->env;
 
   // First, unmap the surface
   environment_subsurface_unmap(surface);
@@ -3725,6 +3729,16 @@ bool environment_migrate_subsurface(environment_subsurface_t *surface,
 
   // Map the surface again
   environment_subsurface_attach(surface, pose);
+  if (surface->is_grabbed) {
+    wl_surface_set_input_region(surface->surface, empty_region);
+    wl_subsurface_place_above(surface->subsurface,
+                              env->root_environment_subsurface->surface);
+  }
+  if (old_env) {
+    old_env->pending_commit = true;
+    environment_commit(old_env);
+  }
+  env->pending_commit = true;
   // pthread_mutex_unlock(&env->mascot_manager.mutex);
 
   return true;
