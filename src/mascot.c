@@ -510,7 +510,7 @@ static enum mascot_tick_result mascot_action_get_next(struct mascot *mascot,
         next_func = state_funcs[actionref.action->type].next;
       }
     } else {
-      return mascot_action_get_next(mascot, tick);
+      return mascot_tick_reenter;
     }
 
     if (!next_func) {
@@ -1378,9 +1378,15 @@ enum mascot_tick_result mascot_out_of_bounds_check(struct mascot *mascot) {
          mascot->prototype->name, mascot->id, mascot->X->value.i,
          mascot->Y->value.i, env_bbox->width, env_bbox->height, env_bbox->x,
          env_bbox->y);
-    mascot->X->value.i =
-        rand() % environment_workarea_width(mascot->environment);
-    mascot->Y->value.i = environment_workarea_height(mascot->environment) - 256;
+    int32_t safe_w = env_bbox->width > 40 ? env_bbox->width : 800;
+    int32_t safe_h = env_bbox->height > 40 ? env_bbox->height : 600;
+    int32_t spawn_y = env_bbox->y + safe_h - 256;
+    if (spawn_y < env_bbox->y + 16)
+      spawn_y = env_bbox->y + safe_h / 2;
+    if (spawn_y >= env_bbox->y + safe_h)
+      spawn_y = env_bbox->y + safe_h - 16;
+    mascot->X->value.i = env_bbox->x + (rand() % safe_w);
+    mascot->Y->value.i = spawn_y;
     mascot_set_behavior(mascot, mascot->prototype->fall_behavior);
     environment_subsurface_set_position(
         mascot->subsurface, mascot->X->value.i,

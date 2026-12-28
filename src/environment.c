@@ -4768,6 +4768,16 @@ void environment_poll_qt_commands(environment_t *env) {
         if (!beh)
           beh = mascot_prototype_behavior_by_name(chosen->prototype, "Stand");
         if (beh) {
+          int32_t max_w = env->workarea_geometry.width;
+          int32_t max_h = env->workarea_geometry.height;
+          if (max_w > 40) {
+            if (x < 20) x = 20;
+            if (x > max_w - 20) x = max_w - 20;
+          }
+          if (max_h > 40) {
+            if (y < 40) y = 40;
+            if (y > max_h - 1) y = max_h - 1;
+          }
           chosen->X->value.i = x;
           chosen->Y->value.i = yconv(env, y);
           environment_subsurface_set_position(chosen->subsurface, x, y);

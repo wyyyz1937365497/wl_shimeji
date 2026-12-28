@@ -57,7 +57,6 @@
 
     <Action Name="Fall" Type="Sequence">
       <ActionReference Name="FallCore" />
-      <ActionReference Name="HappyCore" Duration="15" />
     </Action>
 
     <Action Name="Dragged" Type="Sequence">
@@ -66,7 +65,6 @@
 
     <Action Name="Thrown" Type="Sequence">
       <ActionReference Name="FallCore" InitialVX="${mascot.environment.cursor.dx}" InitialVY="${mascot.environment.cursor.dy}" />
-      <ActionReference Name="HappyCore" Duration="20" />
     </Action>
 
     <Action Name="Wander" Type="Sequence">
@@ -84,7 +82,7 @@
       <ActionReference Name="HappyCore" Duration="60" />
     </Action>
 
-    <Action Name="WatchCore" Type="Stay">
+    <Action Name="WatchCore" Type="Stay" BorderType="Any">
       <Animation>
         <Pose Image="/idle_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="24" />
         <Pose Image="/idle_3.png" ImageAnchor="70,130" Velocity="0,0" Duration="6" />
@@ -92,7 +90,7 @@
       </Animation>
     </Action>
 
-    <Action Name="CompanionCore" Type="Stay">
+    <Action Name="CompanionCore" Type="Stay" BorderType="Any">
       <Animation>
         <Pose Image="/sleep_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="45" />
         <Pose Image="/sleep_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="45" />

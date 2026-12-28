@@ -237,7 +237,7 @@ bool ShimejiBridge::importSinglePng(const QString &pngPath, const QString &masco
       <ActionReference Name="WalkCore" Duration="120" TargetX="#{Math.floor(Math.random() * (mascot.environment.workArea.width - 160)) + 80}" />
       <ActionReference Name="StandCore" Duration="100" />
     </Action>
-    <Action Name="PerchCore" Type="Stay">
+    <Action Name="PerchCore" Type="Stay" BorderType="Any">
       <Animation>
         <Pose Image="/idle.png" ImageRight="/idle_right.png" ImageAnchor="%1" Velocity="0,0" Duration="40" />
       </Animation>
@@ -268,6 +268,9 @@ bool ShimejiBridge::importSinglePng(const QString &pngPath, const QString &masco
     <Condition Condition="#{mascot.environment.floor.isOn(mascot.anchor)}">
       <Behavior Name="Stand" Frequency="90" />
       <Behavior Name="Wander" Frequency="120" />
+    </Condition>
+    <Condition Condition="#{!mascot.environment.floor.isOn(mascot.anchor)}">
+      <Behavior Name="Fall" Frequency="100" />
     </Condition>
   </BehaviorList>
 </Mascot>

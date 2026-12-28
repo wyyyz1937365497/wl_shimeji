@@ -14,5 +14,9 @@
       <Behavior Name="Nap" Frequency="40" />
       <Behavior Name="Snack" Frequency="50" />
     </Condition>
+
+    <Condition Condition="#{!mascot.environment.floor.isOn(mascot.anchor)}">
+      <Behavior Name="Fall" Frequency="100" />
+    </Condition>
   </BehaviorList>
 </Mascot>
