@@ -1,0 +1,198 @@
+#include "bubble_menu.h"
+#include "config_window.h"
+#include "focus_manager.h"
+#include "focus_pill.h"
+#include "shimeji_bridge.h"
+#include "theme.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QDir>
+#include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMenu>
+#include <QPainter>
+#include <QPixmap>
+#include <QSocketNotifier>
+#include <QSystemTrayIcon>
+
+#include <cerrno>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace {
+
+QString socketPath() {
+    QByteArray rt = qgetenv("XDG_RUNTIME_DIR");
+    QString dir = rt.isEmpty() ? QStringLiteral("/tmp") : QString::fromUtf8(rt);
+    return dir + "/wl-shimeji-qt.sock";
+}
+
+bool sendControlJson(const QByteArray &payload) {
+    const QByteArray path = socketPath().toUtf8();
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, path.constData(), sizeof(addr.sun_path) - 1);
+
+    ssize_t sent = sendto(fd, payload.constData(), payload.size(), MSG_DONTWAIT,
+                          reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
+    close(fd);
+    return sent > 0;
+}
+
+QIcon makeTrayIcon() {
+    QPixmap pm(64, 64);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(NoctaliaTheme::primaryColor());
+    p.setPen(QPen(QColor(NoctaliaTheme::Bg), 3));
+    p.drawRoundedRect(6, 12, 52, 44, 16, 16);
+    p.setBrush(QColor(NoctaliaTheme::Bg));
+    p.drawEllipse(19, 26, 8, 8);
+    p.drawEllipse(37, 26, 8, 8);
+    return QIcon(pm);
+}
+
+} // namespace
+
+int main(int argc, char *argv[]) {
+    if (argc > 1) {
+        QString arg = QString::fromUtf8(argv[1]);
+        if (arg == "--settings") {
+            if (sendControlJson(R"({"event":"open_settings"})")) return 0;
+        } else if (arg == "--menu") {
+            if (sendControlJson(R"({"event":"right_click","mascot_id":0,"prototype":"PixelCat","x":960,"y":540,"top_y":480,"screen_w":1920,"screen_h":1080})")) return 0;
+        } else if (arg == "--focus") {
+            if (sendControlJson(R"({"event":"toggle_focus"})")) return 0;
+        } else if (arg == "--quit") {
+            sendControlJson(R"({"event":"quit"})");
+            return 0;
+        }
+    }
+
+    if (argc == 1 && sendControlJson(R"({"event":"ping"})")) {
+        return 0;
+    }
+
+    QApplication app(argc, argv);
+    app.setApplicationName("wl-shimeji-qt");
+    app.setQuitOnLastWindowClosed(false);
+
+    FocusManager focus;
+    BubbleMenuWidget menu(&focus);
+    FocusPillWidget pill(&focus);
+    ConfigWindow configWin(&focus);
+
+    auto openSettings = [&]() {
+        configWin.reloadAll();
+        configWin.show();
+        configWin.raise();
+        configWin.activateWindow();
+    };
+
+    QObject::connect(&menu, &BubbleMenuWidget::openSettingsRequested, openSettings);
+    QObject::connect(&pill, &FocusPillWidget::openSettingsRequested, openSettings);
+    QObject::connect(&menu, &BubbleMenuWidget::summonRequested, [&](const QString &proto) {
+        ShimejiBridge::summonMascot(proto.isEmpty() ? QStringLiteral("PixelCat") : proto);
+    });
+    QObject::connect(&menu, &BubbleMenuWidget::stopAllRequested, [&]() {
+        menu.hide();
+        ShimejiBridge::stopOverlay();
+    });
+
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        auto *tray = new QSystemTrayIcon(makeTrayIcon(), &app);
+        tray->setToolTip(QStringLiteral("wl_shimeji Qt 桌宠助手"));
+        auto *trayMenu = new QMenu();
+        auto *actFocus = trayMenu->addAction(QStringLiteral("🎯 开始/暂停 专注模式 (50/10)"));
+        auto *actSettings = trayMenu->addAction(QStringLiteral("⚙ 打开配置窗口"));
+        auto *actSummon = trayMenu->addAction(QStringLiteral("🐾 召唤 PixelCat"));
+        trayMenu->addSeparator();
+        auto *actQuit = trayMenu->addAction(QStringLiteral("退出助手"));
+
+        QObject::connect(actFocus, &QAction::triggered, &focus, &FocusManager::togglePause);
+        QObject::connect(actSettings, &QAction::triggered, openSettings);
+        QObject::connect(actSummon, &QAction::triggered, []() {
+            ShimejiBridge::summonMascot(QStringLiteral("PixelCat"));
+        });
+        QObject::connect(actQuit, &QAction::triggered, &app, &QApplication::quit);
+        tray->setContextMenu(trayMenu);
+        tray->show();
+    }
+
+    const QByteArray sockPath = socketPath().toUtf8();
+    unlink(sockPath.constData());
+    int sockFd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (sockFd >= 0) {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::strncpy(addr.sun_path, sockPath.constData(), sizeof(addr.sun_path) - 1);
+        if (bind(sockFd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0) {
+            auto *notifier = new QSocketNotifier(sockFd, QSocketNotifier::Read, &app);
+            QObject::connect(notifier, &QSocketNotifier::activated, [&]() {
+                char buf[2048];
+                while (true) {
+                    ssize_t n = recv(sockFd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+                    if (n <= 0) break;
+                    buf[n] = '\0';
+                    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(buf, n));
+                    if (!doc.isObject()) continue;
+                    const QJsonObject obj = doc.object();
+                    const QString ev = obj.value("event").toString();
+
+                    if (ev == "right_click") {
+                        const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        const int topY = obj.contains("top_y")
+                                             ? obj.value("top_y").toInt(480)
+                                             : obj.value("y").toInt(540);
+                        menu.toggleOrShowAt(
+                            id,
+                            obj.value("prototype").toString("PixelCat"),
+                            obj.value("x").toInt(960),
+                            topY,
+                            obj.value("screen_w").toInt(1920),
+                            obj.value("screen_h").toInt(1080));
+                    } else if (ev == "mascot_move") {
+                        const uint32_t id = static_cast<uint32_t>(obj.value("mascot_id").toInt(0));
+                        const int topY = obj.contains("top_y")
+                                             ? obj.value("top_y").toInt(480)
+                                             : obj.value("y").toInt(540);
+                        menu.followMascot(
+                            id,
+                            obj.value("x").toInt(960),
+                            topY,
+                            obj.value("screen_w").toInt(1920),
+                            obj.value("screen_h").toInt(1080));
+                    } else if (ev == "open_settings") {
+                        openSettings();
+                    } else if (ev == "toggle_focus") {
+                        focus.togglePause();
+                    } else if (ev == "quit") {
+                        app.quit();
+                    }
+                }
+            });
+        }
+    }
+
+    if (argc > 1) {
+        QString arg = QString::fromUtf8(argv[1]);
+        if (arg == "--settings") openSettings();
+        else if (arg == "--focus") focus.startStudy();
+        else if (arg == "--menu") menu.toggleOrShowAt(0, "PixelCat", 960, 480, 1920, 1080);
+    }
+
+    int ret = app.exec();
+    if (sockFd >= 0) {
+        close(sockFd);
+        unlink(sockPath.constData());
+    }
+    return ret;
+}

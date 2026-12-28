@@ -31,9 +31,17 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
 #include <wayland-cursor.h>
 #include <wayland-util.h>
 
@@ -231,6 +239,7 @@ struct environment_subsurface {
   int32_t x, y;
   int32_t width, height;
   int32_t offset_x, offset_y;
+  int32_t drag_offset_x, drag_offset_y;
 
   struct {
     float new_x, new_y;
@@ -273,6 +282,13 @@ struct environment_pointer {
   // Position of the pointer, in surface-local coordinates
   int32_t x, y;
   int32_t dx, dy;
+
+  // Smoothed drag velocity (px per 40ms physics tick) for realistic throw inertia
+  float smooth_vx;
+  float smooth_vy;
+  int32_t last_drag_x;
+  int32_t last_drag_y;
+  uint64_t last_drag_ms;
 
   int32_t surface_x, surface_y;
 
@@ -1174,7 +1190,8 @@ static void on_pointer_frame(void *data, struct wl_pointer *pointer) {
                      config_get_unified_outputs())) {
         int32_t diffx, diffy;
         environment_global_coordinates_delta(env, new_env, &diffx, &diffy);
-        int32_t newx = env_pointer->x, newy = env_pointer->y;
+        int32_t newx = env_pointer->x + env_pointer->grabbed_subsurface->drag_offset_x;
+        int32_t newy = env_pointer->y + env_pointer->grabbed_subsurface->drag_offset_y;
 
         mascot_moved(mascot, newx, yconv(new_env, newy));
         mascot_apply_environment_position_diff(
@@ -1304,13 +1321,122 @@ static void on_pointer_axis_relative_direction(void *data,
   return;
 }
 
+static uint64_t env_monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void env_send_qt_ipc(const char *payload, size_t len) {
+  static int sock_fd = -1;
+  static struct sockaddr_un addr = {0};
+  static bool addr_init = false;
+
+  if (!addr_init) {
+    const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+    if (!runtime_dir || !runtime_dir[0])
+      runtime_dir = "/tmp";
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/wl-shimeji-qt.sock",
+             runtime_dir);
+    addr_init = true;
+  }
+
+  if (sock_fd < 0) {
+    sock_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (sock_fd < 0)
+      return;
+  }
+
+  (void)sendto(sock_fd, payload, len, MSG_DONTWAIT,
+               (struct sockaddr *)&addr, sizeof(addr));
+}
+
+static int32_t env_subsurface_top_y(environment_subsurface_t *surface, int32_t dy) {
+  if (!surface)
+    return dy;
+  int32_t anchor_y = surface->offset_y;
+  if (surface->pose) {
+    anchor_y += surface->pose->anchor_y;
+  }
+  float scale = config_get_mascot_scale() * (surface->env ? surface->env->scale : 1.0f);
+  if (scale <= 0.0f) scale = 1.0f;
+  return dy + (int32_t)((float)anchor_y / scale);
+}
+
+static void mascot_notify_qt_right_click(struct mascot *mascot,
+                                         environment_t *env,
+                                         int32_t x, int32_t y) {
+  char payload[512];
+  const char *proto_name = (mascot && mascot->prototype && mascot->prototype->display_name)
+                               ? mascot->prototype->display_name
+                               : "Mascot";
+  uint32_t mascot_id = mascot ? mascot->id : 0;
+  int32_t sw = env ? environment_screen_width(env) : 1920;
+  int32_t sh = env ? environment_screen_height(env) : 1080;
+  int32_t mx = (mascot && mascot->subsurface) ? mascot->subsurface->x : x;
+  int32_t top_y = (mascot && mascot->subsurface)
+                      ? env_subsurface_top_y(mascot->subsurface, mascot->subsurface->y)
+                      : y;
+  int len = snprintf(
+      payload, sizeof(payload),
+      "{\"event\":\"right_click\",\"mascot_id\":%u,\"prototype\":\"%s\",\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d}",
+      mascot_id, proto_name, mx, y, top_y, sw, sh);
+  if (len > 0) {
+    env_send_qt_ipc(payload, (size_t)len);
+  }
+}
+
+static void mascot_notify_qt_move(environment_subsurface_t *surface,
+                                  int32_t dx, int32_t dy, bool force) {
+  if (!surface || !surface->mascot || !surface->env)
+    return;
+  static uint64_t last_sent_ms = 0;
+  uint64_t now = env_monotonic_ms();
+  if (!force && (now - last_sent_ms) < 12)
+    return;
+  last_sent_ms = now;
+
+  char payload[256];
+  int32_t top_y = env_subsurface_top_y(surface, dy);
+  int32_t sw = environment_screen_width(surface->env);
+  int32_t sh = environment_screen_height(surface->env);
+  int len = snprintf(
+      payload, sizeof(payload),
+      "{\"event\":\"mascot_move\",\"mascot_id\":%u,\"x\":%d,\"y\":%d,\"top_y\":%d,\"screen_w\":%d,\"screen_h\":%d,\"dragging\":%s}",
+      surface->mascot->id, dx, dy, top_y, sw, sh,
+      surface->is_grabbed ? "true" : "false");
+  if (len > 0) {
+    env_send_qt_ipc(payload, (size_t)len);
+  }
+}
+
+static void env_finalize_throw_velocity(environment_pointer_t *env_pointer) {
+  if (!env_pointer)
+    return;
+  uint64_t now = env_monotonic_ms();
+  uint64_t stale_ms = (now >= env_pointer->last_drag_ms) ? (now - env_pointer->last_drag_ms) : 0;
+  float decay = 1.0f;
+  if (stale_ms > 120) {
+    decay = 0.0f;
+  } else if (stale_ms > 45) {
+    decay = 1.0f - ((float)(stale_ms - 45) / 75.0f);
+  }
+  float vx = env_pointer->smooth_vx * decay;
+  float vy = env_pointer->smooth_vy * decay;
+  if (vx > 55.0f) vx = 55.0f;
+  if (vx < -55.0f) vx = -55.0f;
+  if (vy > 55.0f) vy = 55.0f;
+  if (vy < -55.0f) vy = -55.0f;
+  env_pointer->dx = (int32_t)roundf(vx);
+  env_pointer->dy = (int32_t)roundf(vy);
+}
+
 static void mascot_on_pointer_enter(void *data, struct wl_pointer *pointer,
                                     uint32_t serial, struct wl_surface *surface,
                                     wl_fixed_t x, wl_fixed_t y) {
   UNUSED(serial);
   UNUSED(pointer);
-  UNUSED(x);
-  UNUSED(y);
   environment_pointer_t *env_pointer = (environment_pointer_t *)data;
   if (!env_pointer) {
     ERROR("Critical! No pointer in mascot_on_pointer_enter!");
@@ -1328,6 +1454,23 @@ static void mascot_on_pointer_enter(void *data, struct wl_pointer *pointer,
   if (!env) {
     WARN("Unexpected lack of env while we are in mascot_on_pointer_enter!");
     return;
+  }
+
+  struct mascot *mascot = environment_subsurface_get_mascot(env_surface);
+  env_pointer->surface_x = wl_fixed_to_int(x);
+  env_pointer->surface_y = wl_fixed_to_int(y);
+  if (mascot && !env_pointer->grabbed_subsurface) {
+    int32_t anchor_x = 0;
+    int32_t anchor_y = 0;
+    if (env_surface->pose) {
+      anchor_x = mascot->LookingRight->value.i
+                     ? -env_surface->width - env_surface->pose->anchor_x
+                     : env_surface->pose->anchor_x;
+      anchor_y = env_surface->pose->anchor_y;
+    }
+    float scale = config_get_mascot_scale() * env_surface->env->scale;
+    env_pointer->x = mascot->X->value.i + wl_fixed_to_int(x) + (int32_t)(anchor_x / scale);
+    env_pointer->y = yconv(env_surface->env, mascot->Y->value.i) + wl_fixed_to_int(y) + (int32_t)(anchor_y / scale);
   }
 
   environment_pointer_apply_cursor(env_pointer, -1);
@@ -1392,7 +1535,9 @@ static void mascot_on_pointer_motion(void *data, struct wl_pointer *pointer,
     int32_t anchor_y = 0;
 
     if (env_surface->pose) {
-      anchor_x = env_surface->pose->anchor_x;
+      anchor_x = mascot->LookingRight->value.i
+                     ? -env_surface->width - env_surface->pose->anchor_x
+                     : env_surface->pose->anchor_x;
       anchor_y = env_surface->pose->anchor_y;
     }
 
@@ -1457,8 +1602,7 @@ static void environment_on_pointer_button(void *data,
   } else {
     if (button == EVENT_FRAME_PRIMARY_BUTTON) {
       if (env_pointer->grabbed_subsurface) {
-        env_pointer->dx = (env_pointer->x - env_pointer->dx);
-        env_pointer->dy = (env_pointer->y - env_pointer->dy);
+        env_finalize_throw_velocity(env_pointer);
         mascot_drag_ended(
             environment_subsurface_get_mascot(env_pointer->grabbed_subsurface),
             true);
@@ -1549,6 +1693,8 @@ static void mascot_on_pointer_button(void *data, struct wl_pointer *pointer,
       }
       if (!hotspot_press_result &&
           pressed_button == mascot_hotspot_button_right) {
+        mascot_notify_qt_right_click(mascot, env, env_pointer->x,
+                                     env_pointer->y);
         protocol_server_announce_new_click(mascot, env_pointer->x,
                                            env_pointer->y);
       }
@@ -1559,8 +1705,7 @@ static void mascot_on_pointer_button(void *data, struct wl_pointer *pointer,
   } else {
     if (env_pointer->grabbed_subsurface &&
         pressed_button == mascot_hotspot_button_left) {
-      env_pointer->dx = (env_pointer->x - env_pointer->dx);
-      env_pointer->dy = (env_pointer->y - env_pointer->dy);
+      env_finalize_throw_velocity(env_pointer);
       mascot_drag_ended(
           environment_subsurface_get_mascot(env_pointer->grabbed_subsurface),
           true);
@@ -2888,6 +3033,8 @@ void environment_subsurface_drag(environment_subsurface_t *surface,
     return;
   }
   surface->is_grabbed = true;
+  surface->drag_offset_x = surface->x - pointer->x;
+  surface->drag_offset_y = surface->y - pointer->y;
   enable_input_on_environments(true);
   wl_surface_set_input_region(surface->surface, empty_region);
   wl_subsurface_place_above(surface->subsurface,
@@ -2898,10 +3045,16 @@ void environment_subsurface_drag(environment_subsurface_t *surface,
 
   environment_pointer_apply_cursor(pointer, mascot_hotspot_cursor_hand);
 
-  pointer->dx = pointer->x;
-  pointer->dy = pointer->y;
+  pointer->dx = 0;
+  pointer->dy = 0;
+  pointer->smooth_vx = 0.0f;
+  pointer->smooth_vy = 0.0f;
+  pointer->last_drag_x = pointer->x;
+  pointer->last_drag_y = pointer->y;
+  pointer->last_drag_ms = env_monotonic_ms();
   pointer->reference_tick = 0;
 
+  mascot_notify_qt_move(surface, surface->x, surface->y, true);
   surface->env->pending_commit = true;
 }
 
@@ -2918,6 +3071,8 @@ void environment_subsurface_release(environment_subsurface_t *surface) {
     return;
 
   surface->is_grabbed = false;
+  surface->drag_offset_x = 0;
+  surface->drag_offset_y = 0;
   enable_input_on_environments(false);
   wl_surface_set_input_region(
       surface->surface,
@@ -2984,11 +3139,29 @@ bool environment_subsurface_move_to_pointer(environment_subsurface_t *surface) {
   if (!surface->is_grabbed)
     return false;
 
-  environment_subsurface_set_position(surface, surface->drag_pointer->x,
-                                      surface->drag_pointer->y);
+  environment_pointer_t *pointer = surface->drag_pointer;
+  uint64_t now = env_monotonic_ms();
+  uint64_t dt = (now > pointer->last_drag_ms) ? (now - pointer->last_drag_ms) : 1;
+  if (dt < 4) dt = 4;
+  if (dt > 80) dt = 80;
+  float inst_vx = (float)(pointer->x - pointer->last_drag_x) * (40.0f / (float)dt);
+  float inst_vy = (float)(pointer->y - pointer->last_drag_y) * (40.0f / (float)dt);
+  if (inst_vx > 65.0f) inst_vx = 65.0f;
+  if (inst_vx < -65.0f) inst_vx = -65.0f;
+  if (inst_vy > 65.0f) inst_vy = 65.0f;
+  if (inst_vy < -65.0f) inst_vy = -65.0f;
+  pointer->smooth_vx = pointer->smooth_vx * 0.40f + inst_vx * 0.60f;
+  pointer->smooth_vy = pointer->smooth_vy * 0.40f + inst_vy * 0.60f;
+  pointer->last_drag_x = pointer->x;
+  pointer->last_drag_y = pointer->y;
+  pointer->last_drag_ms = now;
+
+  int32_t target_x = pointer->x + surface->drag_offset_x;
+  int32_t target_y = pointer->y + surface->drag_offset_y;
+  environment_subsurface_set_position(surface, target_x, target_y);
   if (surface->mascot)
-    mascot_moved(surface->mascot, surface->drag_pointer->x,
-                 yconv(surface->env, surface->drag_pointer->y));
+    mascot_moved(surface->mascot, target_x,
+                 yconv(surface->env, target_y));
   environment_commit(surface->env);
   return true;
 }
@@ -3323,9 +3496,7 @@ environment_subsurface_set_position(environment_subsurface_t *surface,
   surface->x = dx;
   surface->y = dy;
 
-  // if (is_outside(&surface->env->geometry, dx, dy) && surface->is_grabbed) {
-  //     result = environment_move_out_of_bounds;
-  // }
+  mascot_notify_qt_move(surface, dx, dy, surface->is_grabbed);
 
   surface->env->pending_commit = true;
 

@@ -1,0 +1,770 @@
+#include "config_window.h"
+#include "focus_manager.h"
+#include "shimeji_bridge.h"
+#include "theme.h"
+
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QScrollArea>
+#include <QVBoxLayout>
+
+ConfigWindow::ConfigWindow(FocusManager *focus, QWidget *parent)
+    : QDialog(parent), m_focus(focus) {
+    setWindowTitle(QStringLiteral("设置 · wl_shimeji"));
+    resize(860, 620);
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    // Top bar (matching Noctalia Settings header)
+    auto *topBar = new QWidget(this);
+    topBar->setObjectName("topBar");
+    auto *topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(20, 14, 18, 12);
+    topLayout->setSpacing(14);
+
+    auto *titleLbl = new QLabel(QStringLiteral("设置"), topBar);
+    titleLbl->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 16px; font-weight: 700;").arg(NoctaliaTheme::TextPrimary));
+
+    m_searchInput = new QLineEdit(topBar);
+    m_searchInput->setObjectName("searchInput");
+    m_searchInput->setPlaceholderText(QStringLiteral("搜索设置..."));
+    m_searchInput->setFixedWidth(280);
+    connect(m_searchInput, &QLineEdit::textChanged, this, &ConfigWindow::onSearchChanged);
+
+    auto *applyAllBtn = new QPushButton(QStringLiteral("保存并应用"), topBar);
+    applyAllBtn->setObjectName("primaryPillBtn");
+    applyAllBtn->setCursor(Qt::PointingHandCursor);
+    connect(applyAllBtn, &QPushButton::clicked, this, [this]() {
+        onSaveShimejiConfig();
+        onSaveFocusConfig();
+    });
+
+    auto *stopBtn = new QPushButton(QStringLiteral("关闭桌宠"), topBar);
+    stopBtn->setObjectName("outlinedBtn");
+    stopBtn->setCursor(Qt::PointingHandCursor);
+    connect(stopBtn, &QPushButton::clicked, this, [this]() {
+        QString err;
+        if (!ShimejiBridge::stopOverlay(&err)) {
+            QMessageBox::warning(this, QStringLiteral("提示"), err);
+        }
+    });
+
+    auto *closeX = new QPushButton(QStringLiteral("✕"), topBar);
+    closeX->setObjectName("iconCloseBtn");
+    closeX->setCursor(Qt::PointingHandCursor);
+    closeX->setFixedSize(30, 30);
+    connect(closeX, &QPushButton::clicked, this, &QWidget::hide);
+
+    topLayout->addWidget(titleLbl);
+    topLayout->addSpacing(8);
+    topLayout->addWidget(m_searchInput);
+    topLayout->addStretch();
+    topLayout->addWidget(stopBtn);
+    topLayout->addWidget(applyAllBtn);
+    topLayout->addWidget(closeX);
+    root->addWidget(topBar);
+
+    // Body: Left sidebar + vertical divider + Right stacked content
+    auto *body = new QWidget(this);
+    auto *bodyLayout = new QHBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+
+    auto *sidebar = new QWidget(body);
+    sidebar->setObjectName("sidebar");
+    sidebar->setFixedWidth(204);
+    auto *sideLayout = new QVBoxLayout(sidebar);
+    sideLayout->setContentsMargins(14, 12, 14, 16);
+    sideLayout->setSpacing(6);
+
+    const QStringList navItems = {
+        QStringLiteral("🐾   桌宠外观"),
+        QStringLiteral("🧲   物理与交互"),
+        QStringLiteral("🎯   专注模式"),
+        QStringLiteral("🖼   形象与 PNG"),
+    };
+
+    for (int i = 0; i < navItems.size(); ++i) {
+        auto *btn = new QPushButton(navItems[i], sidebar);
+        btn->setCheckable(true);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setProperty("navBtn", true);
+        connect(btn, &QPushButton::clicked, this, [this, i]() { selectNav(i); });
+        m_navButtons.append(btn);
+        sideLayout->addWidget(btn);
+    }
+    sideLayout->addStretch();
+
+    m_petStatusLabel = new QLabel(sidebar);
+    m_petStatusLabel->setWordWrap(true);
+    m_petStatusLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 11px; padding: 6px;").arg(NoctaliaTheme::TextSecondary));
+    sideLayout->addWidget(m_petStatusLabel);
+
+    auto *divider = new QFrame(body);
+    divider->setFrameShape(QFrame::VLine);
+    divider->setStyleSheet(QStringLiteral("color: %1; background: %1;").arg(NoctaliaTheme::BorderSubtle));
+    divider->setFixedWidth(1);
+
+    m_stack = new QStackedWidget(body);
+    m_stack->addWidget(buildAppearancePage());
+    m_stack->addWidget(buildPhysicsPage());
+    m_stack->addWidget(buildFocusPage());
+    m_stack->addWidget(buildMascotsPage());
+
+    bodyLayout->addWidget(sidebar);
+    bodyLayout->addWidget(divider);
+    bodyLayout->addWidget(m_stack, 1);
+    root->addWidget(body, 1);
+
+    setStyleSheet(QStringLiteral(R"(
+        QDialog {
+            background-color: %1;
+            color: %2;
+        }
+        QWidget#topBar, QWidget#sidebar {
+            background-color: %1;
+        }
+        QScrollArea, QScrollArea > QWidget > QWidget {
+            background-color: transparent;
+            border: none;
+        }
+        QLineEdit#searchInput {
+            background-color: %3;
+            color: %2;
+            border: 1px solid %4;
+            border-radius: 9px;
+            padding: 6px 12px;
+            font-size: 12px;
+        }
+        QLineEdit#searchInput:focus {
+            border-color: %5;
+        }
+        QPushButton[navBtn="true"] {
+            background: transparent;
+            color: %2;
+            border: none;
+            border-radius: 10px;
+            padding: 9px 14px;
+            text-align: left;
+            font-size: 13px;
+            font-weight: 500;
+        }
+        QPushButton[navBtn="true"]:hover {
+            background: %6;
+        }
+        QPushButton[navBtn="true"]:checked {
+            background: %5;
+            color: %7;
+            font-weight: 700;
+        }
+        QFrame#noctaliaCard {
+            background-color: %8;
+            border: 1px solid %4;
+            border-radius: 14px;
+        }
+        QFrame#noctaliaSegmentBox {
+            background-color: %3;
+            border: 1px solid %4;
+            border-radius: 10px;
+        }
+        QPushButton[segmentBtn="true"] {
+            background: transparent;
+            color: %2;
+            border: none;
+            border-radius: 7px;
+            padding: 5px 12px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        QPushButton[segmentBtn="true"]:hover {
+            background: %6;
+        }
+        QPushButton[segmentBtn="true"]:checked {
+            background: %5;
+            color: %7;
+            font-weight: 700;
+        }
+        QPushButton#primaryPillBtn {
+            background: %5;
+            color: %7;
+            border: none;
+            border-radius: 9px;
+            padding: 7px 16px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        QPushButton#primaryPillBtn:hover {
+            background: %9;
+        }
+        QPushButton#outlinedBtn {
+            background: %3;
+            color: %2;
+            border: 1px solid %4;
+            border-radius: 9px;
+            padding: 7px 14px;
+            font-size: 12px;
+        }
+        QPushButton#outlinedBtn:hover {
+            background: %6;
+            border-color: %5;
+        }
+        QPushButton#iconCloseBtn {
+            background: %3;
+            color: %10;
+            border: 1px solid %4;
+            border-radius: 8px;
+            font-size: 13px;
+        }
+        QPushButton#iconCloseBtn:hover {
+            background: %6;
+            color: %2;
+        }
+        QSpinBox, QDoubleSpinBox {
+            background: %3;
+            color: %2;
+            border: 1px solid %4;
+            border-radius: 8px;
+            padding: 5px 10px;
+            min-width: 96px;
+            font-size: 12px;
+        }
+        QSpinBox:focus, QDoubleSpinBox:focus {
+            border-color: %5;
+        }
+        QListWidget {
+            background: %3;
+            color: %2;
+            border: 1px solid %4;
+            border-radius: 10px;
+            padding: 6px;
+            font-size: 13px;
+        }
+        QListWidget::item {
+            padding: 8px 10px;
+            border-radius: 8px;
+        }
+        QListWidget::item:selected {
+            background: %5;
+            color: %7;
+            font-weight: 700;
+        }
+        QScrollBar:vertical {
+            background: transparent;
+            width: 6px;
+            margin: 4px 2px;
+        }
+        QScrollBar::handle:vertical {
+            background: %4;
+            border-radius: 3px;
+            min-height: 24px;
+        }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+            height: 0px;
+        }
+    )").arg(
+        NoctaliaTheme::Bg,
+        NoctaliaTheme::TextPrimary,
+        NoctaliaTheme::SurfaceContainer,
+        NoctaliaTheme::Border,
+        NoctaliaTheme::Primary,
+        NoctaliaTheme::SurfaceHover,
+        NoctaliaTheme::OnPrimary,
+        NoctaliaTheme::Surface,
+        NoctaliaTheme::PrimaryHover,
+        NoctaliaTheme::TextSecondary));
+
+    connect(m_focus, &FocusManager::stateChanged, this, &ConfigWindow::refreshFocusSummary);
+    selectNav(0);
+    reloadAll();
+}
+
+QWidget *ConfigWindow::wrapPage(const QString &title, const QList<NoctaliaCard *> &cards, QWidget *extraFooter) {
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+
+    auto *container = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(container);
+    layout->setContentsMargins(24, 16, 24, 24);
+    layout->setSpacing(14);
+
+    auto *hdr = new QLabel(title, container);
+    hdr->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 18px; font-weight: 700; padding-bottom: 4px;")
+            .arg(NoctaliaTheme::TextPrimary));
+    layout->addWidget(hdr);
+
+    for (auto *card : cards) {
+        m_allCards.append(card);
+        layout->addWidget(card);
+    }
+    if (extraFooter) {
+        layout->addWidget(extraFooter);
+    }
+    layout->addStretch();
+
+    scroll->setWidget(container);
+    return scroll;
+}
+
+QWidget *ConfigWindow::buildAppearancePage() {
+    auto *card1 = new NoctaliaCard(QStringLiteral("渲染与显示"), this);
+
+    m_scaleSpin = new QDoubleSpinBox(card1);
+    m_scaleSpin->setRange(-1.0, 5.0);
+    m_scaleSpin->setSingleStep(0.1);
+    m_scaleSpin->setDecimals(2);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("缩放倍率"),
+        QStringLiteral("设置桌宠显示倍率，-1.00 表示使用默认自动缩放"),
+        m_scaleSpin, card1));
+
+    m_opacitySpin = new QDoubleSpinBox(card1);
+    m_opacitySpin->setRange(-1.0, 1.0);
+    m_opacitySpin->setSingleStep(0.05);
+    m_opacitySpin->setDecimals(2);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("不透明度"),
+        QStringLiteral("-1.00 为默认完全不透明，0.10 ~ 1.00 自定义透明度"),
+        m_opacitySpin, card1));
+
+    m_layerSeg = new NoctaliaSegmentedControl(
+        {"overlay", "top", "bottom", "background"}, card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("Wayland 图层"),
+        QStringLiteral("控制 wlr-layer-shell 层级；overlay 置顶显示在所有窗口上方"),
+        m_layerSeg, card1));
+
+    auto *card2 = new NoctaliaCard(QStringLiteral("流畅度与上限"), this);
+
+    auto *interpBox = new QWidget(card2);
+    auto *interpLay = new QHBoxLayout(interpBox);
+    interpLay->setContentsMargins(0, 0, 0, 0);
+    interpLay->setSpacing(8);
+    m_interpSeg = new NoctaliaSegmentedControl(
+        {QStringLiteral("关闭"), QStringLiteral("跟随刷新率"), QStringLiteral("60 FPS"), QStringLiteral("120 FPS")},
+        interpBox);
+    m_interpSpin = new QSpinBox(interpBox);
+    m_interpSpin->setRange(-1, 240);
+    connect(m_interpSeg, &NoctaliaSegmentedControl::currentIndexChanged, this, [this](int idx) {
+        static const int presets[] = {0, -1, 60, 120};
+        if (idx >= 0 && idx < 4) m_interpSpin->setValue(presets[idx]);
+    });
+    interpLay->addWidget(m_interpSeg);
+    interpLay->addWidget(m_interpSpin);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("移动插值帧率"),
+        QStringLiteral("开启后抛掷与移动轨迹更丝滑（-1 自动匹配显示器刷新率）"),
+        interpBox, card2));
+
+    m_limitSpin = new QSpinBox(card2);
+    m_limitSpin->setRange(1, 2048);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("最大桌宠数量"),
+        QStringLiteral("限制同屏可同时存在的桌宠上限"),
+        m_limitSpin, card2));
+
+    return wrapPage(QStringLiteral("🐾  桌宠外观"), {card1, card2});
+}
+
+QWidget *ConfigWindow::buildPhysicsPage() {
+    auto *card1 = new NoctaliaCard(QStringLiteral("拖拽与惯性交互"), this);
+
+    m_draggingSwitch = new NoctaliaSwitch(card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("允许鼠标拎起与抛掷"),
+        QStringLiteral("支持按点击点精准拎起，松手附带真实抛掷惯性、撞墙反弹与地面滑行"),
+        m_draggingSwitch, card1));
+
+    m_cursorSwitch = new NoctaliaSwitch(card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("跟踪鼠标位置"),
+        QStringLiteral("允许桌宠感知光标位置以触发互动行为"),
+        m_cursorSwitch, card1));
+
+    m_breedingSwitch = new NoctaliaSwitch(card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("允许分裂繁殖"),
+        QStringLiteral("允许桌宠按行为脚本自动繁殖新实例"),
+        m_breedingSwitch, card1));
+
+    m_affordancesSwitch = new NoctaliaSwitch(card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("启用多桌宠互动"),
+        QStringLiteral("允许同屏多只桌宠之间互相发现并互动"),
+        m_affordancesSwitch, card1));
+
+    m_dismissAnimSwitch = new NoctaliaSwitch(card1);
+    card1->addRow(new NoctaliaSettingRow(
+        QStringLiteral("启用消失动画"),
+        QStringLiteral("取消桌宠时播放淡出或退出动画"),
+        m_dismissAnimSwitch, card1));
+
+    auto *card2 = new NoctaliaCard(QStringLiteral("多屏与输入设备"), this);
+
+    m_dragMultiSwitch = new NoctaliaSwitch(card2);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("跨屏拖拽"),
+        QStringLiteral("允许将桌宠从一个显示器拖拽到另一个显示器"),
+        m_dragMultiSwitch, card2));
+
+    m_throwMultiSwitch = new NoctaliaSwitch(card2);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("跨屏抛掷"),
+        QStringLiteral("允许抛掷桌宠飞越显示器边界"),
+        m_throwMultiSwitch, card2));
+
+    m_unifiedSwitch = new NoctaliaSwitch(card2);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("合并多屏空间"),
+        QStringLiteral("将所有显示器视为统一的连续工作区域"),
+        m_unifiedSwitch, card2));
+
+    m_tabletsSwitch = new NoctaliaSwitch(card2);
+    card2->addRow(new NoctaliaSettingRow(
+        QStringLiteral("数位板支持 (tablet-v2)"),
+        QStringLiteral("启用 Wayland 数位板压感笔输入事件"),
+        m_tabletsSwitch, card2));
+
+    return wrapPage(QStringLiteral("🧲  物理与交互"), {card1, card2});
+}
+
+QWidget *ConfigWindow::buildFocusPage() {
+    auto *liveCard = new NoctaliaCard(QStringLiteral("当前专注状态"), this);
+
+    m_focusLiveLabel = new QLabel(liveCard);
+    m_focusLiveLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 14px; font-weight: 700;").arg(NoctaliaTheme::Primary));
+    liveCard->addWidget(m_focusLiveLabel);
+
+    auto *ctrlWrap = new QWidget(liveCard);
+    auto *ctrlRow = new QHBoxLayout(ctrlWrap);
+    ctrlRow->setContentsMargins(0, 4, 0, 0);
+    ctrlRow->setSpacing(8);
+
+    auto *startBtn = new QPushButton(QStringLiteral("▶  开始学习"), ctrlWrap);
+    startBtn->setObjectName("primaryPillBtn");
+    startBtn->setCursor(Qt::PointingHandCursor);
+    auto *pauseBtn = new QPushButton(QStringLiteral("⏸ 暂停 / 继续"), ctrlWrap);
+    pauseBtn->setObjectName("outlinedBtn");
+    pauseBtn->setCursor(Qt::PointingHandCursor);
+    auto *skipBtn = new QPushButton(QStringLiteral("⏭ 切阶段"), ctrlWrap);
+    skipBtn->setObjectName("outlinedBtn");
+    skipBtn->setCursor(Qt::PointingHandCursor);
+    auto *stopBtn = new QPushButton(QStringLiteral("⏹ 结束"), ctrlWrap);
+    stopBtn->setObjectName("outlinedBtn");
+    stopBtn->setCursor(Qt::PointingHandCursor);
+
+    connect(startBtn, &QPushButton::clicked, m_focus, &FocusManager::startStudy);
+    connect(pauseBtn, &QPushButton::clicked, m_focus, &FocusManager::togglePause);
+    connect(skipBtn, &QPushButton::clicked, m_focus, &FocusManager::skipPhase);
+    connect(stopBtn, &QPushButton::clicked, m_focus, &FocusManager::stop);
+
+    ctrlRow->addWidget(startBtn);
+    ctrlRow->addWidget(pauseBtn);
+    ctrlRow->addWidget(skipBtn);
+    ctrlRow->addWidget(stopBtn);
+    ctrlRow->addStretch();
+    liveCard->addWidget(ctrlWrap);
+
+    auto *paramCard = new NoctaliaCard(QStringLiteral("专注节奏（默认 50 分钟学习 / 10 分钟休息）"), this);
+
+    m_studySpin = new QSpinBox(paramCard);
+    m_studySpin->setRange(1, 180);
+    m_studySpin->setSuffix(QStringLiteral(" 分钟"));
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("学习时长"),
+        QStringLiteral("每轮专注学习的持续时间，默认 50 分钟"),
+        m_studySpin, paramCard));
+
+    m_breakSpin = new QSpinBox(paramCard);
+    m_breakSpin->setRange(1, 60);
+    m_breakSpin->setSuffix(QStringLiteral(" 分钟"));
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("休息时长"),
+        QStringLiteral("每轮学习结束后的放松时间，默认 10 分钟"),
+        m_breakSpin, paramCard));
+
+    m_cornerSeg = new NoctaliaSegmentedControl(
+        {QStringLiteral("右上"), QStringLiteral("左上"), QStringLiteral("右下"), QStringLiteral("左下")},
+        paramCard);
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("倒计时胶囊位置"),
+        QStringLiteral("专注模式开启后悬浮倒计时胶囊停靠的屏幕角落"),
+        m_cornerSeg, paramCard));
+
+    m_autoLoopSwitch = new NoctaliaSwitch(paramCard);
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("自动循环下一轮"),
+        QStringLiteral("10 分钟休息结束后自动开始新一轮 50 分钟学习"),
+        m_autoLoopSwitch, paramCard));
+
+    m_notifySwitch = new NoctaliaSwitch(paramCard);
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("阶段切换系统通知"),
+        QStringLiteral("学习与休息切换时通过 notify-send 推送桌面提醒"),
+        m_notifySwitch, paramCard));
+
+    auto *presetBtn = new QPushButton(QStringLiteral("恢复 50/10 默认"), paramCard);
+    presetBtn->setObjectName("outlinedBtn");
+    presetBtn->setCursor(Qt::PointingHandCursor);
+    connect(presetBtn, &QPushButton::clicked, this, [this]() {
+        m_studySpin->setValue(50);
+        m_breakSpin->setValue(10);
+        onSaveFocusConfig();
+    });
+    paramCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("快速重置"),
+        QStringLiteral("一键恢复经典的 50 分钟学习 / 10 分钟休息节奏"),
+        presetBtn, paramCard));
+
+    return wrapPage(QStringLiteral("🎯  专注模式"), {liveCard, paramCard});
+}
+
+QWidget *ConfigWindow::buildMascotsPage() {
+    auto *card = new NoctaliaCard(QStringLiteral("已导入的桌宠原型"), this);
+
+    m_protoList = new QListWidget(card);
+    m_protoList->setMinimumHeight(180);
+    connect(m_protoList, &QListWidget::itemDoubleClicked, this, &ConfigWindow::onSummonSelected);
+    card->addWidget(m_protoList);
+
+    auto *btnWrap = new QWidget(card);
+    auto *btnRow = new QHBoxLayout(btnWrap);
+    btnRow->setContentsMargins(0, 6, 0, 0);
+    btnRow->setSpacing(8);
+
+    auto *summonBtn = new QPushButton(QStringLiteral("✨ 召唤选中"), btnWrap);
+    summonBtn->setObjectName("primaryPillBtn");
+    summonBtn->setCursor(Qt::PointingHandCursor);
+    auto *refreshBtn = new QPushButton(QStringLiteral("刷新列表"), btnWrap);
+    refreshBtn->setObjectName("outlinedBtn");
+    refreshBtn->setCursor(Qt::PointingHandCursor);
+    connect(summonBtn, &QPushButton::clicked, this, &ConfigWindow::onSummonSelected);
+    connect(refreshBtn, &QPushButton::clicked, this, &ConfigWindow::reloadPrototypes);
+    btnRow->addWidget(summonBtn);
+    btnRow->addWidget(refreshBtn);
+    btnRow->addStretch();
+    card->addWidget(btnWrap);
+
+    auto *importCard = new NoctaliaCard(QStringLiteral("导入自定义 PNG / 图包"), this);
+
+    auto *pngBtn = new QPushButton(QStringLiteral("选择 PNG 图片..."), importCard);
+    pngBtn->setObjectName("outlinedBtn");
+    pngBtn->setCursor(Qt::PointingHandCursor);
+    connect(pngBtn, &QPushButton::clicked, this, &ConfigWindow::onImportPng);
+    importCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("单张 PNG 一键生成桌宠"),
+        QStringLiteral("自动镜像左右帧并套用抛掷惯性物理模板，直接打包导入"),
+        pngBtn, importCard));
+
+    auto *zipBtn = new QPushButton(QStringLiteral("选择 ZIP / .wlshm..."), importCard);
+    zipBtn->setObjectName("outlinedBtn");
+    zipBtn->setCursor(Qt::PointingHandCursor);
+    connect(zipBtn, &QPushButton::clicked, this, &ConfigWindow::onImportArchive);
+    importCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("导入 Shimeji-EE 图包"),
+        QStringLiteral("支持标准 Shimeji .zip 压缩包或已转换的 .wlshm 原型文件"),
+        zipBtn, importCard));
+
+    m_mascotStatusLabel = new QLabel(importCard);
+    m_mascotStatusLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Success));
+    importCard->addWidget(m_mascotStatusLabel);
+
+    return wrapPage(QStringLiteral("🖼  形象与 PNG"), {card, importCard});
+}
+
+void ConfigWindow::selectNav(int index) {
+    if (index < 0 || index >= m_navButtons.size()) return;
+    for (int i = 0; i < m_navButtons.size(); ++i) {
+        m_navButtons[i]->setChecked(i == index);
+    }
+    m_stack->setCurrentIndex(index);
+}
+
+void ConfigWindow::onSearchChanged(const QString &query) {
+    const QString q = query.trimmed();
+    for (auto *card : m_allCards) {
+        card->applyFilter(q);
+    }
+}
+
+void ConfigWindow::reloadAll() {
+    QString err;
+    const ShimejiConfig cfg = ShimejiBridge::loadConfig(&err);
+    m_scaleSpin->setValue(cfg.mascotScale);
+    m_opacitySpin->setValue(cfg.opacity);
+    m_interpSpin->setValue(cfg.interpolationFramerate);
+    if (cfg.interpolationFramerate == 0) m_interpSeg->setCurrentIndex(0);
+    else if (cfg.interpolationFramerate == -1) m_interpSeg->setCurrentIndex(1);
+    else if (cfg.interpolationFramerate == 60) m_interpSeg->setCurrentIndex(2);
+    else if (cfg.interpolationFramerate == 120) m_interpSeg->setCurrentIndex(3);
+
+    m_limitSpin->setValue(cfg.mascotLimit);
+    const QStringList layers = {"overlay", "top", "bottom", "background"};
+    int lidx = layers.indexOf(cfg.shellLayer);
+    if (lidx >= 0) m_layerSeg->setCurrentIndex(lidx);
+
+    m_draggingSwitch->setChecked(cfg.dragging);
+    m_breedingSwitch->setChecked(cfg.breeding);
+    m_cursorSwitch->setChecked(cfg.cursorPosition);
+    m_dragMultiSwitch->setChecked(cfg.allowDraggingMultihead);
+    m_throwMultiSwitch->setChecked(cfg.allowThrowingMultihead);
+    m_unifiedSwitch->setChecked(cfg.unifiedOutputs);
+    m_dismissAnimSwitch->setChecked(cfg.dismissAnimations);
+    m_affordancesSwitch->setChecked(cfg.affordances);
+    m_tabletsSwitch->setChecked(cfg.tabletsEnabled);
+
+    if (!err.isEmpty()) {
+        m_petStatusLabel->setText(QStringLiteral("提示: %1").arg(err));
+    } else {
+        m_petStatusLabel->setText(QStringLiteral("已同步 wl_shimeji 实时配置"));
+    }
+
+    m_studySpin->setValue(m_focus->studyMinutes());
+    m_breakSpin->setValue(m_focus->breakMinutes());
+    m_autoLoopSwitch->setChecked(m_focus->autoLoop());
+    m_notifySwitch->setChecked(m_focus->notifyEnabled());
+    m_cornerSeg->setCurrentIndex(static_cast<int>(m_focus->pillCorner()));
+    refreshFocusSummary();
+
+    reloadPrototypes();
+}
+
+void ConfigWindow::reloadPrototypes() {
+    m_protoList->clear();
+    QString err;
+    const QStringList list = ShimejiBridge::listPrototypes(&err);
+    m_protoList->addItems(list);
+    if (m_protoList->count() > 0) {
+        m_protoList->setCurrentRow(0);
+    }
+    if (!err.isEmpty()) {
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Danger));
+        m_mascotStatusLabel->setText(err);
+    } else {
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Success));
+        m_mascotStatusLabel->setText(QStringLiteral("共找到 %1 个桌宠原型").arg(list.size()));
+    }
+}
+
+void ConfigWindow::onSaveShimejiConfig() {
+    ShimejiConfig cfg;
+    cfg.mascotScale = m_scaleSpin->value();
+    cfg.opacity = m_opacitySpin->value();
+    cfg.interpolationFramerate = m_interpSpin->value();
+    cfg.mascotLimit = m_limitSpin->value();
+    cfg.shellLayer = m_layerSeg->currentText();
+    cfg.dragging = m_draggingSwitch->isChecked();
+    cfg.breeding = m_breedingSwitch->isChecked();
+    cfg.cursorPosition = m_cursorSwitch->isChecked();
+    cfg.allowDraggingMultihead = m_dragMultiSwitch->isChecked();
+    cfg.allowThrowingMultihead = m_throwMultiSwitch->isChecked();
+    cfg.unifiedOutputs = m_unifiedSwitch->isChecked();
+    cfg.dismissAnimations = m_dismissAnimSwitch->isChecked();
+    cfg.affordances = m_affordancesSwitch->isChecked();
+    cfg.tabletsEnabled = m_tabletsSwitch->isChecked();
+
+    QString err;
+    if (ShimejiBridge::saveConfig(cfg, &err)) {
+        m_petStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 11px; padding: 6px;").arg(NoctaliaTheme::Success));
+        m_petStatusLabel->setText(QStringLiteral("✓ 已保存并实时生效"));
+    } else {
+        m_petStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 11px; padding: 6px;").arg(NoctaliaTheme::Danger));
+        m_petStatusLabel->setText(QStringLiteral("保存失败: %1").arg(err));
+    }
+}
+
+void ConfigWindow::onSaveFocusConfig() {
+    m_focus->setStudyMinutes(m_studySpin->value());
+    m_focus->setBreakMinutes(m_breakSpin->value());
+    m_focus->setAutoLoop(m_autoLoopSwitch->isChecked());
+    m_focus->setNotifyEnabled(m_notifySwitch->isChecked());
+    m_focus->setPillCorner(static_cast<FocusManager::PillCorner>(m_cornerSeg->currentIndex()));
+    refreshFocusSummary();
+}
+
+void ConfigWindow::refreshFocusSummary() {
+    if (!m_focusLiveLabel) return;
+    if (!m_focus->isActive()) {
+        m_focusLiveLabel->setText(
+            QStringLiteral("待机中 · 下次启动将进行 %1 分钟学习 / %2 分钟休息")
+                .arg(m_focus->studyMinutes())
+                .arg(m_focus->breakMinutes()));
+    } else {
+        m_focusLiveLabel->setText(
+            QStringLiteral("%1 · 剩余 %2（已完成 %3 轮）")
+                .arg(m_focus->phaseTitle())
+                .arg(m_focus->formattedTime())
+                .arg(m_focus->completedCycles()));
+    }
+}
+
+void ConfigWindow::onSummonSelected() {
+    auto *item = m_protoList->currentItem();
+    if (!item) return;
+    QString err;
+    if (ShimejiBridge::summonMascot(item->text(), &err)) {
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Success));
+        m_mascotStatusLabel->setText(QStringLiteral("✓ 已召唤 %1").arg(item->text()));
+    } else {
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Danger));
+        m_mascotStatusLabel->setText(QStringLiteral("召唤失败: %1").arg(err));
+    }
+}
+
+void ConfigWindow::onImportPng() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 PNG 形象图片"), QDir::homePath(),
+        QStringLiteral("PNG 图片 (*.png)"));
+    if (path.isEmpty()) return;
+
+    const QString defaultName = QFileInfo(path).baseName();
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("命名新桌宠"),
+        QStringLiteral("请输入桌宠英文/数字名称："),
+        QLineEdit::Normal, defaultName, &ok);
+    if (!ok || name.trimmed().isEmpty()) return;
+
+    QString err;
+    if (ShimejiBridge::importSinglePng(path, name, &err)) {
+        reloadPrototypes();
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Success));
+        m_mascotStatusLabel->setText(QStringLiteral("✓ 已导入 PNG 桌宠: %1").arg(name));
+    } else {
+        QMessageBox::warning(this, QStringLiteral("导入失败"), err);
+    }
+}
+
+void ConfigWindow::onImportArchive() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 Shimeji ZIP 或 .wlshm 文件"), QDir::homePath(),
+        QStringLiteral("Shimeji 包 (*.zip *.wlshm);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+
+    QString err;
+    if (ShimejiBridge::importArchive(path, &err)) {
+        reloadPrototypes();
+        m_mascotStatusLabel->setStyleSheet(
+            QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::Success));
+        m_mascotStatusLabel->setText(QStringLiteral("✓ 导入成功！"));
+    } else {
+        QMessageBox::warning(this, QStringLiteral("导入失败"), err);
+    }
+}

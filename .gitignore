@@ -13,3 +13,10 @@ scripts/*
 !scripts/PKGBUILD
 *__pycache__*
 result
+utils/
+qt-ui/build/
+custom-mascots/out/
+src/third_party/uthash/
+!custom-mascots/starter/img/
+!custom-mascots/starter/img/PixelCat/
+!custom-mascots/starter/img/PixelCat/*.png

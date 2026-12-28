@@ -869,7 +869,7 @@ bool mascot_drag_started(struct mascot *mascot,
   mascot->dragged = true;
   mascot->dragged_tick = 0;
   mascot_set_behavior(mascot, mascot->prototype->drag_behavior);
-  environment_subsurface_set_offset(mascot->subsurface, 0, 120);
+  environment_subsurface_set_offset(mascot->subsurface, 0, 0);
   environment_subsurface_drag(mascot->subsurface, pointer);
   return true;
 }
@@ -883,7 +883,7 @@ bool mascot_drag_ended(struct mascot *mascot, bool throw) {
   environment_subsurface_release(mascot->subsurface);
   environment_subsurface_set_offset(mascot->subsurface, 0, 0);
   environment_subsurface_move(mascot->subsurface, mascot->X->value.i,
-                              mascot->Y->value.i - 120, true, false);
+                              mascot->Y->value.i, true, false);
   return true;
 }
 

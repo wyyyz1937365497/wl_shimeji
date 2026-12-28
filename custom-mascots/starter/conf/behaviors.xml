@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Mascot xmlns="http://www.group-finity.com/Mascot" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <BehaviorList>
+    <Behavior Name="Fall" Frequency="0" Hidden="true" />
+    <Behavior Name="Dragged" Frequency="0" Hidden="true" />
+    <Behavior Name="Thrown" Frequency="0" Hidden="true" />
+
+    <Condition Condition="#{mascot.environment.floor.isOn(mascot.anchor)}">
+      <Behavior Name="Stand" Frequency="80" />
+      <Behavior Name="Wander" Frequency="120" />
+      <Behavior Name="Nap" Frequency="40" />
+      <Behavior Name="Snack" Frequency="50" />
+    </Condition>
+  </BehaviorList>
+</Mascot>

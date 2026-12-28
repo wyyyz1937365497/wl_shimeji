@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Mascot xmlns="http://www.group-finity.com/Mascot" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ActionList>
+    <Action Name="StandCore" Type="Stay" BorderType="Floor">
+      <Animation>
+        <Pose Image="/idle_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="35" />
+        <Pose Image="/idle_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="25" />
+        <Pose Image="/idle_3.png" ImageAnchor="70,130" Velocity="0,0" Duration="8" />
+        <Pose Image="/idle_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="35" />
+      </Animation>
+    </Action>
+
+    <Action Name="WalkCore" Type="Move" BorderType="Floor">
+      <Animation>
+        <Pose Image="/walk_left_1.png" ImageRight="/walk_right_1.png" ImageAnchor="70,130" Velocity="-4,0" Duration="6" />
+        <Pose Image="/walk_left_2.png" ImageRight="/walk_right_2.png" ImageAnchor="70,130" Velocity="-4,0" Duration="6" />
+      </Animation>
+    </Action>
+
+    <Action Name="HappyCore" Type="Stay" BorderType="Floor">
+      <Animation>
+        <Pose Image="/happy_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="12" />
+        <Pose Image="/happy_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="12" />
+      </Animation>
+    </Action>
+
+    <Action Name="SleepCore" Type="Stay" BorderType="Floor">
+      <Animation>
+        <Pose Image="/sleep_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="30" />
+        <Pose Image="/sleep_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="30" />
+      </Animation>
+    </Action>
+
+    <Action Name="EatCore" Type="Stay" BorderType="Floor">
+      <Animation>
+        <Pose Image="/eat_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="14" />
+        <Pose Image="/eat_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="14" />
+      </Animation>
+    </Action>
+
+    <Action Name="FallCore" Type="Embedded" Class="com.group_finity.mascot.action.Fall" InitialVX="0" InitialVY="0" Gravity="2" RegistanceX="0.05" RegistanceY="0.1">
+      <Animation>
+        <Pose Image="/happy_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="10" />
+      </Animation>
+    </Action>
+
+    <Action Name="DraggedCore" Type="Embedded" Class="com.group_finity.mascot.action.Dragged">
+      <Animation>
+        <Pose Image="/happy_1.png" ImageAnchor="70,130" Velocity="0,0" Duration="8" />
+        <Pose Image="/happy_2.png" ImageAnchor="70,130" Velocity="0,0" Duration="8" />
+      </Animation>
+    </Action>
+
+    <Action Name="Stand" Type="Sequence">
+      <ActionReference Name="StandCore" Duration="120" />
+    </Action>
+
+    <Action Name="Fall" Type="Sequence">
+      <ActionReference Name="FallCore" />
+      <ActionReference Name="HappyCore" Duration="15" />
+    </Action>
+
+    <Action Name="Dragged" Type="Sequence">
+      <ActionReference Name="DraggedCore" />
+    </Action>
+
+    <Action Name="Thrown" Type="Sequence">
+      <ActionReference Name="FallCore" InitialVX="${mascot.environment.cursor.dx}" InitialVY="${mascot.environment.cursor.dy}" />
+      <ActionReference Name="HappyCore" Duration="20" />
+    </Action>
+
+    <Action Name="Wander" Type="Sequence">
+      <ActionReference Name="WalkCore" Duration="120" TargetX="#{Math.floor(Math.random() * (mascot.environment.workArea.width - 160)) + 80}" />
+      <ActionReference Name="StandCore" Duration="100" />
+    </Action>
+
+    <Action Name="Nap" Type="Sequence">
+      <ActionReference Name="SleepCore" Duration="260" />
+      <ActionReference Name="StandCore" Duration="60" />
+    </Action>
+
+    <Action Name="Snack" Type="Sequence">
+      <ActionReference Name="EatCore" Duration="140" />
+      <ActionReference Name="HappyCore" Duration="60" />
+    </Action>
+  </ActionList>
+</Mascot>

@@ -78,11 +78,11 @@ enum mascot_tick_result fall_action_init(struct mascot *mascot, struct mascot_ac
 
     if (mascot->InitialVelY->value.f < 0.0) {
         if (environment_get_border_type(mascot->environment, mascot->X->value.i, mascot->Y->value.i) == environment_border_type_ceiling) {
-            fall_action_clean(mascot);
-            return mascot_tick_next;
+            mascot->InitialVelY->value.f = -mascot->InitialVelY->value.f * 0.50f;
         }
     } else {
-        if (mascot_get_border_type(mascot) != environment_border_type_none) {
+        enum environment_border_type init_border = mascot_get_border_type(mascot);
+        if (init_border != environment_border_type_none && fabsf(mascot->InitialVelX->value.f) <= 1.2f) {
             fall_action_clean(mascot);
             return mascot_tick_next;
         }
@@ -120,8 +120,6 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
     float velocity_y = mascot->VelocityY->value.f;
     float mod_x = mascot->ModX->value.f;
     float mod_y = mascot->ModY->value.f;
-    int32_t new_x = mascot->X->value.i;
-    int32_t new_y = mascot->Y->value.i;
     float air_drag_x = mascot->AirDragX->value.f;
     float air_drag_y = mascot->AirDragY->value.f;
     float gravity = mascot->Gravity->value.f;
@@ -129,27 +127,34 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
     int32_t posy = mascot->Y->value.i;
 
     bool looking_right = mascot->LookingRight->value.i;
+    enum environment_border_type cur_border = mascot_get_border_type(mascot);
 
-    if (velocity_x != 0) {
-        looking_right = velocity_x > 0;
+    if (fabsf(velocity_x) > 0.25f) {
+        looking_right = velocity_x > 0.0f;
     }
-    mascot->VelocityX->value.f = velocity_x = (velocity_x - (velocity_x*air_drag_x));
-    mascot->VelocityY->value.f = velocity_y = (velocity_y - (velocity_y*air_drag_y) + gravity);
 
-    velocity_x = (int32_t)velocity_x;
-    velocity_y = (int32_t)velocity_y;
+    if (cur_border == environment_border_type_floor && velocity_y >= 0.0f && fabsf(velocity_x) > 1.2f) {
+        // Sliding along floor with surface friction inertia
+        velocity_x *= 0.84f;
+        velocity_y = 0.0f;
+    } else {
+        velocity_x = velocity_x - (velocity_x * air_drag_x);
+        velocity_y = velocity_y - (velocity_y * air_drag_y) + gravity;
+    }
 
-    mod_x += fmod(velocity_x, 1);
-    mod_y += fmod(velocity_y, 1);
+    mascot->VelocityX->value.f = velocity_x;
+    mascot->VelocityY->value.f = velocity_y;
 
-    new_x = velocity_x + mod_x;
-    new_y = velocity_y + mod_y;
+    float step_x_f = velocity_x + mod_x;
+    float step_y_f = velocity_y + mod_y;
+    int32_t step_x = (int32_t)truncf(step_x_f);
+    int32_t step_y = (int32_t)truncf(step_y_f);
 
-    mascot->ModX->value.f = fmod(mod_x, 1.0);
-    mascot->ModY->value.f = fmod(mod_y, 1.0);
+    mascot->ModX->value.f = step_x_f - (float)step_x;
+    mascot->ModY->value.f = step_y_f - (float)step_y;
 
-    posx += new_x;
-    posy -= new_y;
+    posx += step_x;
+    posy -= step_y;
 
     if (mascot->LookingRight->value.i != looking_right) {
         mascot->LookingRight->value.i = looking_right;
@@ -158,7 +163,28 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
 
     if (posx != mascot->X->value.i || posy != mascot->Y->value.i) {
         enum environment_move_result move_result = environment_subsurface_move(mascot->subsurface, posx, posy, true, true);
-        if (move_result == environment_move_clamped) {
+        enum environment_border_type hit_border = mascot_get_border_type(mascot);
+
+        // Elastic bounce on walls, ceiling, and fast floor impact
+        if (hit_border == environment_border_type_wall && fabsf(mascot->VelocityX->value.f) > 2.5f) {
+            mascot->VelocityX->value.f = -mascot->VelocityX->value.f * 0.62f;
+            mascot->VelocityY->value.f *= 0.92f;
+            mascot->X->value.i += (mascot->VelocityX->value.f > 0.0f) ? 2 : -2;
+            mascot->action_duration = tick + 8;
+        } else if (hit_border == environment_border_type_ceiling && mascot->VelocityY->value.f < -2.5f) {
+            mascot->VelocityY->value.f = -mascot->VelocityY->value.f * 0.50f;
+            mascot->VelocityX->value.f *= 0.90f;
+            mascot->Y->value.i -= 2;
+            mascot->action_duration = tick + 8;
+        } else if (hit_border == environment_border_type_floor && mascot->VelocityY->value.f > 9.0f) {
+            mascot->VelocityY->value.f = -mascot->VelocityY->value.f * 0.42f;
+            mascot->VelocityX->value.f *= 0.78f;
+            mascot->Y->value.i += 2;
+            mascot->action_duration = tick + 8;
+        } else if (hit_border == environment_border_type_floor && fabsf(mascot->VelocityX->value.f) > 1.2f) {
+            mascot->VelocityY->value.f = 0.0f;
+            mascot->action_duration = tick + 8;
+        } else if (move_result == environment_move_clamped) {
             if (mascot->X->value.i == 0 && mascot->Y->value.i == 0) {
                 mascot->X->value.i = 1;
             } else if (mascot->Y->value.i == -1 && mascot->X->value.i == (int32_t)environment_workarea_width(mascot->environment)) {
@@ -166,7 +192,7 @@ enum mascot_tick_result fall_action_tick(struct mascot *mascot, struct mascot_ac
             }
             return mascot_tick_ok;
         }
-        mascot->action_duration = tick + 5;
+        mascot->action_duration = tick + 8;
     }
 
     return mascot_tick_ok;
@@ -180,19 +206,30 @@ struct mascot_action_next fall_action_next(struct mascot* mascot, struct mascot_
     enum environment_border_type btype = mascot_get_border_type(mascot);
 
     if (btype == environment_border_type_wall) {
-        result.status = mascot_tick_next;
-        return result;
-    }
-    if (mascot->VelocityY->value.f != 0.0) {
-        if (btype == environment_border_type_ceiling && mascot->VelocityY->value.f < 0.0) {
-            result.status = mascot_tick_next;
-            return result;
-        } else if (btype == environment_border_type_floor && mascot->VelocityY->value.f > 0.0) {
+        if (fabsf(mascot->VelocityX->value.f) <= 2.5f) {
             result.status = mascot_tick_next;
             return result;
         }
+    }
+    if (mascot->VelocityY->value.f != 0.0f) {
+        if (btype == environment_border_type_ceiling && mascot->VelocityY->value.f < 0.0f) {
+            if (mascot->VelocityY->value.f > -2.5f) {
+                result.status = mascot_tick_next;
+                return result;
+            }
+        } else if (btype == environment_border_type_floor && mascot->VelocityY->value.f > 0.0f) {
+            if (mascot->VelocityY->value.f <= 9.0f && fabsf(mascot->VelocityX->value.f) <= 1.2f) {
+                result.status = mascot_tick_next;
+                return result;
+            }
+        }
     } else {
-        if (btype != environment_border_type_none) {
+        if (btype == environment_border_type_floor) {
+            if (fabsf(mascot->VelocityX->value.f) <= 1.2f) {
+                result.status = mascot_tick_next;
+                return result;
+            }
+        } else if (btype != environment_border_type_none) {
             result.status = mascot_tick_next;
             return result;
         }
