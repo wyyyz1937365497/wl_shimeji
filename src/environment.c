@@ -45,6 +45,8 @@
 #include <wayland-cursor.h>
 #include <wayland-util.h>
 
+static uint64_t env_monotonic_ms(void);
+
 // Usefull macros
 #define pthread_scoped_lock(name, mutex)                                       \
   __attribute__((cleanup(pthread_scope_unlock)))                               \
