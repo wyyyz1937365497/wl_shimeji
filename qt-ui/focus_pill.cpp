@@ -3,12 +3,14 @@
 #include "theme.h"
 
 #include <LayerShellQt/Window>
+#include <climits>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
 #include <QSettings>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -17,6 +19,7 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setCursor(Qt::OpenHandCursor);
+    setToolTip(QStringLiteral("按住拖动可自由移动（拖过屏幕边缘或双击可跨屏）"));
     setFixedWidth(244);
 
     auto *root = new QVBoxLayout(this);
@@ -96,8 +99,23 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
     refresh();
 }
 
+QScreen *FocusPillWidget::currentTargetScreen() const {
+    if (!m_screenName.isEmpty()) {
+        for (QScreen *s : QGuiApplication::screens()) {
+            if (s && s->name() == m_screenName) {
+                return s;
+            }
+        }
+    }
+    if (windowHandle() && windowHandle()->screen()) {
+        return windowHandle()->screen();
+    }
+    return QGuiApplication::primaryScreen();
+}
+
 void FocusPillWidget::loadCustomPos() {
     QSettings s("wl_shimeji", "wl_shimeji_qt");
+    m_screenName = s.value("focus/pill_screen_name", QString()).toString();
     m_hasCustomPos = s.value("focus/pill_has_custom_pos", false).toBool();
     if (m_hasCustomPos) {
         m_posX = s.value("focus/pill_custom_x", 20).toInt();
@@ -107,20 +125,22 @@ void FocusPillWidget::loadCustomPos() {
 
 void FocusPillWidget::saveCustomPos() {
     QSettings s("wl_shimeji", "wl_shimeji_qt");
+    s.setValue("focus/pill_screen_name", m_screenName);
     s.setValue("focus/pill_has_custom_pos", m_hasCustomPos);
     s.setValue("focus/pill_custom_x", m_posX);
     s.setValue("focus/pill_custom_y", m_posY);
 }
 
 void FocusPillWidget::applyCornerDefault() {
-    QScreen *scr = (windowHandle() && windowHandle()->screen())
-                       ? windowHandle()->screen()
-                       : QGuiApplication::primaryScreen();
+    QScreen *scr = currentTargetScreen();
+    if (scr && m_screenName.isEmpty()) {
+        m_screenName = scr->name();
+    }
     const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
     const int w = width() > 0 ? width() : 244;
     const int h = height() > 0 ? height() : 96;
     const int marginX = 20;
-    const int topClearance = 56; // Clear Noctalia topbar
+    const int topClearance = 56;
     const int bottomMargin = 24;
 
     switch (m_focus->pillCorner()) {
@@ -145,9 +165,7 @@ void FocusPillWidget::applyCornerDefault() {
 }
 
 void FocusPillWidget::applyLayerPosition(bool initialSetup) {
-    QScreen *scr = (windowHandle() && windowHandle()->screen())
-                       ? windowHandle()->screen()
-                       : QGuiApplication::primaryScreen();
+    QScreen *scr = currentTargetScreen();
     const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
     const int w = width() > 0 ? width() : 244;
     const int h = height() > 0 ? height() : 96;
@@ -157,8 +175,15 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
 
     winId();
     if (QWindow *win = windowHandle()) {
+        if (scr) {
+            win->setScreen(scr);
+        }
         if (auto *lw = LayerShellQt::Window::get(win)) {
             if (initialSetup) {
+                lw->setWantsToBeOnActiveScreen(false);
+                if (scr) {
+                    lw->setScreen(scr);
+                }
                 lw->setLayer(LayerShellQt::Window::LayerOverlay);
                 lw->setExclusiveZone(-1);
                 lw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
@@ -176,8 +201,32 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
     }
 }
 
+void FocusPillWidget::migrateToScreen(QScreen *nextScr, int newLocalX, int newLocalY) {
+    if (!nextScr) return;
+    m_dragging = false;
+    setCursor(Qt::OpenHandCursor);
+
+    m_screenName = nextScr->name();
+    m_hasCustomPos = true;
+    m_posX = newLocalX;
+    m_posY = newLocalY;
+    saveCustomPos();
+
+    // Defer hide/rebind/show out of pointer event dispatch to avoid Wayland unmap reentrancy
+    QTimer::singleShot(0, this, [this]() {
+        const bool wasVisible = isVisible();
+        if (wasVisible) {
+            hide();
+        }
+        applyLayerPosition(true);
+        if (wasVisible) {
+            show();
+            update();
+        }
+    });
+}
+
 void FocusPillWidget::onSettingsChanged() {
-    // Explicit corner change in ConfigWindow resets custom drag position to that corner
     m_hasCustomPos = false;
     saveCustomPos();
     applyCornerDefault();
@@ -202,8 +251,91 @@ void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
         const QPoint cur = event->position().toPoint();
         const QPoint delta = cur - m_dragStartLocal;
         if (!delta.isNull()) {
-            m_posX += delta.x();
-            m_posY += delta.y();
+            const int rawX = m_posX + delta.x();
+            const int rawY = m_posY + delta.y();
+
+            // Check if dragging crosses onto a neighboring monitor
+            QScreen *curScr = currentTargetScreen();
+            const auto screens = QGuiApplication::screens();
+            if (curScr && screens.size() > 1) {
+                const QRect curG = curScr->geometry();
+                const int w = width() > 0 ? width() : 244;
+                const int h = height() > 0 ? height() : 96;
+
+                // Probe global position slightly past the crossed edge
+                int probeGX = curG.x() + rawX + m_dragStartLocal.x();
+                int probeGY = curG.y() + rawY + m_dragStartLocal.y();
+                enum class CrossDir { None, Down, Up, Right, Left };
+                CrossDir dir = CrossDir::None;
+                if (rawY + h > curG.height() + 2) {
+                    probeGY = curG.bottom() + 24;
+                    dir = CrossDir::Down;
+                } else if (rawY < -2) {
+                    probeGY = curG.top() - 24;
+                    dir = CrossDir::Up;
+                } else if (rawX + w > curG.width() + 2) {
+                    probeGX = curG.right() + 24;
+                    dir = CrossDir::Right;
+                } else if (rawX < -2) {
+                    probeGX = curG.left() - 24;
+                    dir = CrossDir::Left;
+                }
+
+                if (dir != CrossDir::None) {
+                    QScreen *target = nullptr;
+                    for (QScreen *cand : screens) {
+                        if (!cand || cand == curScr) continue;
+                        if (cand->geometry().contains(QPoint(probeGX, probeGY))) {
+                            target = cand;
+                            break;
+                        }
+                    }
+                    // Fallback when screens have mismatched widths/heights (e.g. wider bottom screen -> narrower top screen)
+                    if (!target) {
+                        int bestDist = INT_MAX;
+                        for (QScreen *cand : screens) {
+                            if (!cand || cand == curScr) continue;
+                            const QRect ng = cand->geometry();
+                            bool matchDir = false;
+                            int dist = 0;
+                            if (dir == CrossDir::Down && ng.top() >= curG.bottom() - 8) {
+                                matchDir = true;
+                                dist = qAbs(ng.center().x() - probeGX);
+                            } else if (dir == CrossDir::Up && ng.bottom() <= curG.top() + 8) {
+                                matchDir = true;
+                                dist = qAbs(ng.center().x() - probeGX);
+                            } else if (dir == CrossDir::Right && ng.left() >= curG.right() - 8) {
+                                matchDir = true;
+                                dist = qAbs(ng.center().y() - probeGY);
+                            } else if (dir == CrossDir::Left && ng.right() <= curG.left() + 8) {
+                                matchDir = true;
+                                dist = qAbs(ng.center().y() - probeGY);
+                            }
+                            if (matchDir && dist < bestDist) {
+                                bestDist = dist;
+                                target = cand;
+                            }
+                        }
+                    }
+
+                    if (target) {
+                        const QRect ng = target->geometry();
+                        int nx = (curG.x() + rawX) - ng.x();
+                        int ny = (curG.y() + rawY) - ng.y();
+                        if (dir == CrossDir::Down) ny = 56;
+                        else if (dir == CrossDir::Up) ny = ng.height() - h - 24;
+                        else if (dir == CrossDir::Right) nx = 20;
+                        else if (dir == CrossDir::Left) nx = ng.width() - w - 20;
+
+                        migrateToScreen(target, nx, ny);
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+
+            m_posX = rawX;
+            m_posY = rawY;
             m_hasCustomPos = true;
             applyLayerPosition(false);
         }
@@ -222,6 +354,22 @@ void FocusPillWidget::mouseReleaseEvent(QMouseEvent *event) {
         return;
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void FocusPillWidget::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        const auto screens = QGuiApplication::screens();
+        if (screens.size() > 1) {
+            QScreen *curScr = currentTargetScreen();
+            int idx = screens.indexOf(curScr);
+            QScreen *nextScr = screens[(idx + 1) % screens.size()];
+            const QSize ng = nextScr->geometry().size();
+            migrateToScreen(nextScr, qMax(20, ng.width() - width() - 20), 56);
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
 }
 
 void FocusPillWidget::refresh() {
