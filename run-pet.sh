@@ -10,6 +10,7 @@ if [[ -x "$QT_BIN" ]]; then
     systemd-run --user --quiet --unit=wl-shimeji-qt --collect \
       --setenv=WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
       --setenv=XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+      --setenv=PATH="$HOME/.local/bin:$PATH" \
       "$QT_BIN" 2>/dev/null || setsid -f "$QT_BIN" >/dev/null 2>&1 </dev/null
   else
     setsid -f "$QT_BIN" >/dev/null 2>&1 </dev/null

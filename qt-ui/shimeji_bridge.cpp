@@ -31,6 +31,13 @@ bool ShimejiBridge::runCmd(const QString &program, const QStringList &args,
                            QString *stdOut, QString *stdErr,
                            const QByteArray &stdIn) {
     QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString localBin = QDir::homePath() + "/.local/bin";
+    const QString curPath = env.value("PATH");
+    if (!curPath.split(':').contains(localBin)) {
+        env.insert("PATH", localBin + (curPath.isEmpty() ? QString() : (":" + curPath)));
+    }
+    proc.setProcessEnvironment(env);
     proc.start(program, args);
     if (!proc.waitForStarted(3000)) {
         if (stdErr) *stdErr = QStringLiteral("无法启动命令: %1").arg(program);

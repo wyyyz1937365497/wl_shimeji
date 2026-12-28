@@ -225,7 +225,17 @@ class Client:
             logger.debug(f"Failed to connect to overlay at \"{self.address}\": {e}")
             logger.debug(f"Starting overlay with args {self.startup_options.get('cmdline', [])}")
             self.socket, overlay_side = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            cmdline = ["shimeji-overlayd"]
+            import shutil as _shutil, sys as _sys
+            overlay_bin = _shutil.which("shimeji-overlayd")
+            if not overlay_bin:
+                sibling = os.path.join(os.path.dirname(os.path.abspath(_sys.argv[0])), "shimeji-overlayd")
+                if os.path.isfile(sibling):
+                    overlay_bin = sibling
+                elif os.path.isfile(os.path.expanduser("~/.local/bin/shimeji-overlayd")):
+                    overlay_bin = os.path.expanduser("~/.local/bin/shimeji-overlayd")
+                else:
+                    overlay_bin = "shimeji-overlayd"
+            cmdline = [overlay_bin]
             cmdline.extend(self.startup_options.get('cmdline', []))
             cmdline.append('-cfd')
             cmdline.append(str(overlay_side.fileno()))
