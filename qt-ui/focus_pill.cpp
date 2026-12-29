@@ -3,6 +3,8 @@
 #include "theme.h"
 
 #include <LayerShellQt/Window>
+#include <QtGui/qguiapplication_platform.h>
+#include <QtGui/qpa/qplatformwindow_p.h>
 #include <climits>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -13,6 +15,12 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
+#include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
+
+FocusPillWidget::~FocusPillWidget() {
+    cancelSyncCallback();
+}
 
 FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
     : QWidget(parent), m_focus(focus) {
@@ -172,6 +180,7 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
 
     m_posX = qBound(8, m_posX, qMax(8, sg.width() - w - 8));
     m_posY = qBound(8, m_posY, qMax(8, sg.height() - h - 8));
+    m_appliedPos = QPoint(m_posX, m_posY);
 
     winId();
     if (QWindow *win = windowHandle()) {
@@ -201,8 +210,108 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
     }
 }
 
+void FocusPillWidget::cancelSyncCallback() {
+    ++m_syncGeneration;
+    if (m_syncCallback) {
+        wl_callback_destroy(m_syncCallback);
+        m_syncCallback = nullptr;
+    }
+    m_waitingSync = false;
+}
+
+void FocusPillWidget::handleWaylandSyncDone(void *data, wl_callback *cb, uint32_t) {
+    if (auto *self = static_cast<FocusPillWidget *>(data)) {
+        self->onWaylandSyncDone(cb);
+    } else if (cb) {
+        wl_callback_destroy(cb);
+    }
+}
+
+void FocusPillWidget::onWaylandSyncDone(wl_callback *cb) {
+    if (cb) {
+        wl_callback_destroy(cb);
+    }
+    if (cb != m_syncCallback) {
+        return;
+    }
+    m_syncCallback = nullptr;
+    const QPoint committed = m_pendingPos;
+    const uint64_t gen = m_syncGeneration;
+    // Defer unlocking until after Qt drains any QMouseEvents already queued
+    // before this compositor sync, ensuring strictly 1:1 pointer tracking.
+    QTimer::singleShot(0, this, [this, committed, gen]() {
+        if (gen != m_syncGeneration) {
+            return;
+        }
+        m_appliedPos = committed;
+        m_waitingSync = false;
+    });
+}
+
+void FocusPillWidget::commitDragPosition(int targetX, int targetY) {
+    QScreen *scr = currentTargetScreen();
+    const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
+    const int w = width() > 0 ? width() : 244;
+    const int h = height() > 0 ? height() : 96;
+
+    const int clampedX = qBound(8, targetX, qMax(8, sg.width() - w - 8));
+    const int clampedY = qBound(8, targetY, qMax(8, sg.height() - h - 8));
+    if (clampedX == m_appliedPos.x() && clampedY == m_appliedPos.y()) {
+        return;
+    }
+
+    m_posX = clampedX;
+    m_posY = clampedY;
+    m_hasCustomPos = true;
+
+    winId();
+    QWindow *win = windowHandle();
+    if (!win) {
+        m_appliedPos = QPoint(m_posX, m_posY);
+        return;
+    }
+
+    if (auto *lw = LayerShellQt::Window::get(win)) {
+        lw->setMargins(QMargins(m_posX, m_posY, 0, 0));
+    }
+
+    wl_display *wlDisp = nullptr;
+    if (qGuiApp) {
+        if (auto *wlApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
+            wlDisp = wlApp->display();
+        }
+    }
+    wl_surface *wlSurf = nullptr;
+    if (auto *wlWin = win->nativeInterface<QNativeInterface::Private::QWaylandWindow>()) {
+        wlSurf = wlWin->surface();
+    }
+
+    if (wlDisp && wlSurf) {
+        static const wl_callback_listener kSyncListener = {
+            &FocusPillWidget::handleWaylandSyncDone
+        };
+        // Commit margin immediately and wait for compositor sync before accepting
+        // the next relative pointer delta so uncommitted moves never compound.
+        wl_surface_commit(wlSurf);
+        m_pendingPos = QPoint(m_posX, m_posY);
+        m_waitingSync = true;
+        m_syncCallback = wl_display_sync(wlDisp);
+        if (m_syncCallback) {
+            wl_callback_add_listener(m_syncCallback, &kSyncListener, this);
+            wl_display_flush(wlDisp);
+        } else {
+            m_waitingSync = false;
+            m_appliedPos = m_pendingPos;
+        }
+    } else {
+        m_appliedPos = QPoint(m_posX, m_posY);
+        win->requestUpdate();
+    }
+}
+
 void FocusPillWidget::migrateToScreen(QScreen *nextScr, int newLocalX, int newLocalY) {
     if (!nextScr) return;
+    cancelSyncCallback();
     m_dragging = false;
     setCursor(Qt::OpenHandCursor);
 
@@ -227,6 +336,7 @@ void FocusPillWidget::migrateToScreen(QScreen *nextScr, int newLocalX, int newLo
 }
 
 void FocusPillWidget::onSettingsChanged() {
+    cancelSyncCallback();
     m_hasCustomPos = false;
     saveCustomPos();
     applyCornerDefault();
@@ -237,8 +347,10 @@ void FocusPillWidget::onSettingsChanged() {
 
 void FocusPillWidget::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
+        cancelSyncCallback();
         m_dragging = true;
-        m_dragStartLocal = event->position().toPoint();
+        m_dragStartLocal = event->position();
+        m_appliedPos = QPoint(m_posX, m_posY);
         setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
@@ -248,12 +360,16 @@ void FocusPillWidget::mousePressEvent(QMouseEvent *event) {
 
 void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
     if (m_dragging && (event->buttons() & Qt::LeftButton)) {
-        const QPoint cur = event->position().toPoint();
-        const QPoint delta = cur - m_dragStartLocal;
-        if (!delta.isNull()) {
-            const int rawX = m_posX + delta.x();
-            const int rawY = m_posY + delta.y();
+        if (m_waitingSync) {
+            event->accept();
+            return;
+        }
 
+        const QPointF cur = event->position();
+        const QPointF delta = cur - m_dragStartLocal;
+        const int rawX = qRound(m_appliedPos.x() + delta.x());
+        const int rawY = qRound(m_appliedPos.y() + delta.y());
+        if (rawX != m_appliedPos.x() || rawY != m_appliedPos.y()) {
             // Check if dragging crosses onto a neighboring monitor
             QScreen *curScr = currentTargetScreen();
             const auto screens = QGuiApplication::screens();
@@ -263,8 +379,8 @@ void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
                 const int h = height() > 0 ? height() : 96;
 
                 // Probe global position slightly past the crossed edge
-                int probeGX = curG.x() + rawX + m_dragStartLocal.x();
-                int probeGY = curG.y() + rawY + m_dragStartLocal.y();
+                int probeGX = curG.x() + rawX + qRound(m_dragStartLocal.x());
+                int probeGY = curG.y() + rawY + qRound(m_dragStartLocal.y());
                 enum class CrossDir { None, Down, Up, Right, Left };
                 CrossDir dir = CrossDir::None;
                 if (rawY + h > curG.height() + 2) {
@@ -334,10 +450,7 @@ void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
                 }
             }
 
-            m_posX = rawX;
-            m_posY = rawY;
-            m_hasCustomPos = true;
-            applyLayerPosition(false);
+            commitDragPosition(rawX, rawY);
         }
         event->accept();
         return;
@@ -347,6 +460,7 @@ void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
 
 void FocusPillWidget::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton && m_dragging) {
+        cancelSyncCallback();
         m_dragging = false;
         setCursor(Qt::OpenHandCursor);
         saveCustomPos();

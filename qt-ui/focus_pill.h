@@ -2,17 +2,21 @@
 
 #include <QLabel>
 #include <QPoint>
+#include <QPointF>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScreen>
 #include <QWidget>
+#include <cstdint>
 
 class FocusManager;
+struct wl_callback;
 
 class FocusPillWidget : public QWidget {
     Q_OBJECT
 public:
     explicit FocusPillWidget(FocusManager *focus, QWidget *parent = nullptr);
+    ~FocusPillWidget() override;
 
 signals:
     void openSettingsRequested();
@@ -33,6 +37,10 @@ private:
     void migrateToScreen(QScreen *nextScr, int newLocalX, int newLocalY);
     void applyCornerDefault();
     void applyLayerPosition(bool initialSetup);
+    void commitDragPosition(int targetX, int targetY);
+    void cancelSyncCallback();
+    void onWaylandSyncDone(wl_callback *cb);
+    static void handleWaylandSyncDone(void *data, wl_callback *cb, uint32_t callbackData);
     void loadCustomPos();
     void saveCustomPos();
 
@@ -47,5 +55,10 @@ private:
     int m_posX = 20;
     int m_posY = 56;
     bool m_dragging = false;
-    QPoint m_dragStartLocal;
+    QPointF m_dragStartLocal;
+    QPoint m_appliedPos{20, 56};
+    QPoint m_pendingPos{20, 56};
+    bool m_waitingSync = false;
+    uint64_t m_syncGeneration = 0;
+    wl_callback *m_syncCallback = nullptr;
 };

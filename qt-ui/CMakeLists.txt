@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets)
 find_package(LayerShellQt REQUIRED)
 
 add_executable(wl-shimeji-qt
@@ -33,8 +33,10 @@ add_executable(wl-shimeji-qt
 target_link_libraries(wl-shimeji-qt PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::GuiPrivate
     Qt6::Widgets
     LayerShellQt::Interface
+    wayland-client
 )
 
 target_compile_options(wl-shimeji-qt PRIVATE -Wall -Wextra)
