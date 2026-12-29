@@ -145,8 +145,11 @@ QStringList ShimejiBridge::listPrototypes(QString *errOut) {
 }
 
 bool ShimejiBridge::isOverlayRunning() {
+    // Linux /proc/<pid>/comm truncates process names at 15 chars ("shimeji-overlay"),
+    // so match against full cmdline via -f instead of -x.
     QProcess p;
-    p.start(QStringLiteral("pgrep"), {QStringLiteral("-x"), QStringLiteral("shimeji-overlayd")});
+    p.start(QStringLiteral("pgrep"),
+            {QStringLiteral("-f"), QStringLiteral("(^|/)shimeji-overlayd([[:space:]]|$)")});
     if (!p.waitForFinished(1500)) {
         return false;
     }
