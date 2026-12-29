@@ -64,6 +64,8 @@ private slots:
 private:
     void loadSettings();
     void saveSettings();
+    void saveRuntimeState();
+    void restoreRuntimeState();
     void sendNotification(const QString &title, const QString &body);
 
     QTimer m_timer;
@@ -72,6 +74,7 @@ private:
     int m_remainingSec = 50 * 60;
     int m_totalPhaseSec = 50 * 60;
     int m_completedCycles = 0;
+    int m_ticksSinceSave = 0;
 
     int m_studyMinutes = 50;
     int m_breakMinutes = 10;

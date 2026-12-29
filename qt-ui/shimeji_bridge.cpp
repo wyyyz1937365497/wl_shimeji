@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -143,9 +144,28 @@ QStringList ShimejiBridge::listPrototypes(QString *errOut) {
     return result;
 }
 
+bool ShimejiBridge::isOverlayRunning() {
+    QProcess p;
+    p.start(QStringLiteral("pgrep"), {QStringLiteral("-x"), QStringLiteral("shimeji-overlayd")});
+    if (!p.waitForFinished(1500)) {
+        return false;
+    }
+    return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+}
+
+QString ShimejiBridge::defaultPrototype() {
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    const QString proto = s.value("pet/default_prototype", QStringLiteral("PixelCat")).toString().trimmed();
+    return proto.isEmpty() ? QStringLiteral("PixelCat") : proto;
+}
+
 bool ShimejiBridge::summonMascot(const QString &prototypeName, QString *errOut) {
     QString out, err;
     bool ok = runCmd(shimejictlPath(), {"mascot", "summon", prototypeName}, &out, &err);
+    if (ok && !prototypeName.trimmed().isEmpty()) {
+        QSettings s("wl_shimeji", "wl_shimeji_qt");
+        s.setValue("pet/default_prototype", prototypeName.trimmed());
+    }
     if (!ok && errOut) *errOut = err.trimmed();
     return ok;
 }

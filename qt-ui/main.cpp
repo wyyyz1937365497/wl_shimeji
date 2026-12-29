@@ -21,6 +21,7 @@
 #include <QPixmap>
 #include <QSocketNotifier>
 #include <QSystemTrayIcon>
+#include <QTimer>
 
 #include <cerrno>
 #include <cstring>
@@ -291,6 +292,21 @@ int main(int argc, char *argv[]) {
         else if (arg == "--focus") focus.startStudy();
         else if (arg == "--menu") menu.toggleOrShowAt(0, "PixelCat", {}, 0, 0, 960, 480, 1920, 1080);
     }
+
+    // Auto-summon default mascot on fresh session boot when shimeji-overlayd is not yet running
+    QTimer::singleShot(450, &app, []() {
+        if (ShimejiBridge::isOverlayRunning()) {
+            return;
+        }
+        const QStringList protos = ShimejiBridge::listPrototypes();
+        QString target = ShimejiBridge::defaultPrototype();
+        if (!protos.isEmpty() && !protos.contains(target)) {
+            target = protos.first();
+        }
+        if (!target.isEmpty()) {
+            ShimejiBridge::summonMascot(target);
+        }
+    });
 
     int ret = app.exec();
     qDeleteAll(toasts);

@@ -1,6 +1,8 @@
 #include "focus_manager.h"
 
 #include <QApplication>
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QProcess>
 #include <QSettings>
 
@@ -11,6 +13,12 @@ FocusManager::FocusManager(QObject *parent) : QObject(parent) {
 
     m_timer.setInterval(1000);
     connect(&m_timer, &QTimer::timeout, this, &FocusManager::onTick);
+    if (auto *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, [this]() {
+            saveRuntimeState();
+        });
+    }
+    restoreRuntimeState();
 }
 
 void FocusManager::loadSettings() {
@@ -30,6 +38,63 @@ void FocusManager::saveSettings() {
     s.setValue("focus/auto_loop", m_autoLoop);
     s.setValue("focus/notify", m_notifyEnabled);
     s.setValue("focus/pill_corner", static_cast<int>(m_pillCorner));
+}
+
+void FocusManager::saveRuntimeState() {
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    s.setValue("focus/active_phase", static_cast<int>(m_phase));
+    s.setValue("focus/active_running", m_running);
+    s.setValue("focus/active_remaining_sec", m_remainingSec);
+    s.setValue("focus/active_total_sec", m_totalPhaseSec);
+    s.setValue("focus/active_cycles", m_completedCycles);
+    s.setValue("focus/active_saved_epoch", QDateTime::currentSecsSinceEpoch());
+    s.sync();
+}
+
+void FocusManager::restoreRuntimeState() {
+    QSettings s("wl_shimeji", "wl_shimeji_qt");
+    const int phaseInt = s.value("focus/active_phase", 0).toInt();
+    if (phaseInt != static_cast<int>(Phase::Study) &&
+        phaseInt != static_cast<int>(Phase::Break)) {
+        return;
+    }
+
+    const bool wasRunning = s.value("focus/active_running", false).toBool();
+    const int savedRem = s.value("focus/active_remaining_sec", 0).toInt();
+    const int savedTotal = s.value("focus/active_total_sec", m_studyMinutes * 60).toInt();
+    const int savedCycles = qMax(0, s.value("focus/active_cycles", 0).toInt());
+    const qint64 savedEpoch = s.value("focus/active_saved_epoch", 0).toLongLong();
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const qint64 elapsed = (savedEpoch > 0 && now >= savedEpoch) ? (now - savedEpoch) : 0;
+
+    if (wasRunning) {
+        const qint64 rem = static_cast<qint64>(savedRem) - elapsed;
+        if (rem <= 0) {
+            m_phase = Phase::Idle;
+            m_running = false;
+            saveRuntimeState();
+            return;
+        }
+        m_phase = static_cast<Phase>(phaseInt);
+        m_totalPhaseSec = qMax(static_cast<int>(rem), savedTotal);
+        m_remainingSec = static_cast<int>(rem);
+        m_completedCycles = savedCycles;
+        m_running = true;
+        m_timer.start();
+    } else {
+        // Restore paused state if saved within the last 12 hours
+        if (savedRem <= 0 || elapsed > 12 * 3600) {
+            m_phase = Phase::Idle;
+            m_running = false;
+            saveRuntimeState();
+            return;
+        }
+        m_phase = static_cast<Phase>(phaseInt);
+        m_totalPhaseSec = qMax(savedRem, savedTotal);
+        m_remainingSec = savedRem;
+        m_completedCycles = savedCycles;
+        m_running = false;
+    }
 }
 
 void FocusManager::setStudyMinutes(int minutes) {
@@ -98,7 +163,9 @@ void FocusManager::startStudy() {
     m_totalPhaseSec = m_studyMinutes * 60;
     m_remainingSec = m_totalPhaseSec;
     m_running = true;
+    m_ticksSinceSave = 0;
     m_timer.start();
+    saveRuntimeState();
     sendNotification(
         QStringLiteral("专注模式已开始"),
         QStringLiteral("开始 %1 分钟学习，加油！").arg(m_studyMinutes));
@@ -110,7 +177,9 @@ void FocusManager::startBreak() {
     m_totalPhaseSec = m_breakMinutes * 60;
     m_remainingSec = m_totalPhaseSec;
     m_running = true;
+    m_ticksSinceSave = 0;
     m_timer.start();
+    saveRuntimeState();
     sendNotification(
         QStringLiteral("进入休息时间"),
         QStringLiteral("已完成一轮学习！起来活动 %1 分钟吧~").arg(m_breakMinutes));
@@ -128,6 +197,7 @@ void FocusManager::togglePause() {
     } else {
         m_timer.stop();
     }
+    saveRuntimeState();
     emit stateChanged();
 }
 
@@ -148,6 +218,7 @@ void FocusManager::stop() {
     m_running = false;
     m_totalPhaseSec = m_studyMinutes * 60;
     m_remainingSec = m_totalPhaseSec;
+    saveRuntimeState();
     emit stateChanged();
 }
 
@@ -156,6 +227,10 @@ void FocusManager::onTick() {
 
     if (m_remainingSec > 0) {
         m_remainingSec--;
+        if (++m_ticksSinceSave >= 15) {
+            m_ticksSinceSave = 0;
+            saveRuntimeState();
+        }
         emit stateChanged();
         return;
     }

@@ -30,6 +30,8 @@ public:
     static bool saveConfig(const ShimejiConfig &cfg, QString *errOut = nullptr);
 
     static QStringList listPrototypes(QString *errOut = nullptr);
+    static bool isOverlayRunning();
+    static QString defaultPrototype();
     static bool summonMascot(const QString &prototypeName, QString *errOut = nullptr);
     static bool stopOverlay(QString *errOut = nullptr);
 
