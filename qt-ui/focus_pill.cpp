@@ -4,11 +4,13 @@
 
 #include <LayerShellQt/Window>
 #include <QtGui/qguiapplication_platform.h>
-#include <QtGui/qpa/qplatformwindow_p.h>
 #include <climits>
+#include <cstring>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QMetaObject>
 #include <QMouseEvent>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QScreen>
 #include <QSettings>
@@ -18,8 +20,10 @@
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
 
+#include "relative-pointer-unstable-v1-client-protocol.h"
+
 FocusPillWidget::~FocusPillWidget() {
-    cancelSyncCallback();
+    destroyRelativePointer();
 }
 
 FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
@@ -102,6 +106,7 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
         NoctaliaTheme::Primary));
 
     loadCustomPos();
+    ensureRelativePointer();
     connect(m_focus, &FocusManager::stateChanged, this, &FocusPillWidget::refresh);
     connect(m_focus, &FocusManager::settingsChanged, this, &FocusPillWidget::onSettingsChanged);
     refresh();
@@ -180,7 +185,6 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
 
     m_posX = qBound(8, m_posX, qMax(8, sg.width() - w - 8));
     m_posY = qBound(8, m_posY, qMax(8, sg.height() - h - 8));
-    m_appliedPos = QPoint(m_posX, m_posY);
 
     winId();
     if (QWindow *win = windowHandle()) {
@@ -206,113 +210,218 @@ void FocusPillWidget::applyLayerPosition(bool initialSetup) {
         }
         if (!initialSetup) {
             win->requestUpdate();
+            update();
         }
     }
 }
 
-void FocusPillWidget::cancelSyncCallback() {
-    ++m_syncGeneration;
-    if (m_syncCallback) {
-        wl_callback_destroy(m_syncCallback);
-        m_syncCallback = nullptr;
-    }
-    m_waitingSync = false;
-}
-
-void FocusPillWidget::handleWaylandSyncDone(void *data, wl_callback *cb, uint32_t) {
-    if (auto *self = static_cast<FocusPillWidget *>(data)) {
-        self->onWaylandSyncDone(cb);
-    } else if (cb) {
-        wl_callback_destroy(cb);
+void FocusPillWidget::handleRegistryGlobal(void *data, wl_registry *reg, uint32_t name,
+                                           const char *interface, uint32_t version) {
+    auto *self = static_cast<FocusPillWidget *>(data);
+    if (!self || !interface) return;
+    if (std::strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0 && !self->m_relMgr) {
+        const uint32_t bindVer = version < 1 ? version : 1;
+        self->m_relMgr = static_cast<zwp_relative_pointer_manager_v1 *>(
+            wl_registry_bind(reg, name, &zwp_relative_pointer_manager_v1_interface, bindVer));
+        QMetaObject::invokeMethod(self, [self]() {
+            self->ensureRelativePointer();
+        }, Qt::QueuedConnection);
     }
 }
 
-void FocusPillWidget::onWaylandSyncDone(wl_callback *cb) {
-    if (cb) {
-        wl_callback_destroy(cb);
+void FocusPillWidget::handleRegistryGlobalRemove(void *, wl_registry *, uint32_t) {}
+
+void FocusPillWidget::handleRelativeMotion(void *data, zwp_relative_pointer_v1 *,
+                                           uint32_t, uint32_t,
+                                           int32_t dx, int32_t dy,
+                                           int32_t, int32_t) {
+    auto *self = static_cast<FocusPillWidget *>(data);
+    if (!self) return;
+    {
+        QMutexLocker lock(&self->m_dragMutex);
+        if (!self->m_dragging) return;
+        self->m_dragAccumX += wl_fixed_to_double(dx);
+        self->m_dragAccumY += wl_fixed_to_double(dy);
     }
-    if (cb != m_syncCallback) {
+    if (!self->m_dragUpdateQueued.exchange(true)) {
+        QMetaObject::invokeMethod(self, &FocusPillWidget::applyPendingRelativeDrag, Qt::QueuedConnection);
+    }
+}
+
+void FocusPillWidget::ensureRelativePointer() {
+    if (!qGuiApp) return;
+    auto *wlApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    if (!wlApp) return;
+    wl_display *disp = wlApp->display();
+    if (!disp) return;
+
+    if (!m_registry && !m_relInitAttempted) {
+        m_relInitAttempted = true;
+        static const wl_registry_listener kRegListener = {
+            &FocusPillWidget::handleRegistryGlobal,
+            &FocusPillWidget::handleRegistryGlobalRemove
+        };
+        m_registry = wl_display_get_registry(disp);
+        if (m_registry) {
+            wl_registry_add_listener(m_registry, &kRegListener, this);
+            wl_display_flush(disp);
+        }
+    }
+
+    if (m_relMgr && !m_relPointer) {
+        if (wl_pointer *ptr = wlApp->pointer()) {
+            static const zwp_relative_pointer_v1_listener kRelListener = {
+                &FocusPillWidget::handleRelativeMotion
+            };
+            m_relPointer = zwp_relative_pointer_manager_v1_get_relative_pointer(m_relMgr, ptr);
+            if (m_relPointer) {
+                zwp_relative_pointer_v1_add_listener(m_relPointer, &kRelListener, this);
+                wl_display_flush(disp);
+            }
+        }
+    }
+}
+
+void FocusPillWidget::destroyRelativePointer() {
+    if (m_relPointer) {
+        zwp_relative_pointer_v1_destroy(m_relPointer);
+        m_relPointer = nullptr;
+    }
+    if (m_relMgr) {
+        zwp_relative_pointer_manager_v1_destroy(m_relMgr);
+        m_relMgr = nullptr;
+    }
+    if (m_registry) {
+        wl_registry_destroy(m_registry);
+        m_registry = nullptr;
+    }
+}
+
+bool FocusPillWidget::tryCrossMonitor(int rawX, int rawY) {
+    QScreen *curScr = currentTargetScreen();
+    const auto screens = QGuiApplication::screens();
+    if (!curScr || screens.size() <= 1) return false;
+
+    const QRect curG = curScr->geometry();
+    const int w = width() > 0 ? width() : 244;
+    const int h = height() > 0 ? height() : 96;
+
+    int probeGX = curG.x() + rawX + qRound(m_dragStartLocal.x());
+    int probeGY = curG.y() + rawY + qRound(m_dragStartLocal.y());
+    enum class CrossDir { None, Down, Up, Right, Left };
+    CrossDir dir = CrossDir::None;
+    if (rawY + h > curG.height() + 2) {
+        probeGY = curG.bottom() + 24;
+        dir = CrossDir::Down;
+    } else if (rawY < -2) {
+        probeGY = curG.top() - 24;
+        dir = CrossDir::Up;
+    } else if (rawX + w > curG.width() + 2) {
+        probeGX = curG.right() + 24;
+        dir = CrossDir::Right;
+    } else if (rawX < -2) {
+        probeGX = curG.left() - 24;
+        dir = CrossDir::Left;
+    }
+    if (dir == CrossDir::None) return false;
+
+    QScreen *target = nullptr;
+    for (QScreen *cand : screens) {
+        if (!cand || cand == curScr) continue;
+        if (cand->geometry().contains(QPoint(probeGX, probeGY))) {
+            target = cand;
+            break;
+        }
+    }
+    if (!target) {
+        int bestDist = INT_MAX;
+        for (QScreen *cand : screens) {
+            if (!cand || cand == curScr) continue;
+            const QRect ng = cand->geometry();
+            bool matchDir = false;
+            int dist = 0;
+            if (dir == CrossDir::Down && ng.top() >= curG.bottom() - 8) {
+                matchDir = true;
+                dist = qAbs(ng.center().x() - probeGX);
+            } else if (dir == CrossDir::Up && ng.bottom() <= curG.top() + 8) {
+                matchDir = true;
+                dist = qAbs(ng.center().x() - probeGX);
+            } else if (dir == CrossDir::Right && ng.left() >= curG.right() - 8) {
+                matchDir = true;
+                dist = qAbs(ng.center().y() - probeGY);
+            } else if (dir == CrossDir::Left && ng.right() <= curG.left() + 8) {
+                matchDir = true;
+                dist = qAbs(ng.center().y() - probeGY);
+            }
+            if (matchDir && dist < bestDist) {
+                bestDist = dist;
+                target = cand;
+            }
+        }
+    }
+
+    if (!target) return false;
+
+    const QRect ng = target->geometry();
+    int nx = (curG.x() + rawX) - ng.x();
+    int ny = (curG.y() + rawY) - ng.y();
+    if (dir == CrossDir::Down) ny = 56;
+    else if (dir == CrossDir::Up) ny = ng.height() - h - 24;
+    else if (dir == CrossDir::Right) nx = 20;
+    else if (dir == CrossDir::Left) nx = ng.width() - w - 20;
+
+    migrateToScreen(target, nx, ny);
+    return true;
+}
+
+void FocusPillWidget::applyPendingRelativeDrag() {
+    m_dragUpdateQueued.store(false);
+
+    int rawX = 0;
+    int rawY = 0;
+    {
+        QMutexLocker lock(&m_dragMutex);
+        if (!m_dragging) return;
+        rawX = qRound(m_dragOriginX + m_dragAccumX);
+        rawY = qRound(m_dragOriginY + m_dragAccumY);
+    }
+
+    if (tryCrossMonitor(rawX, rawY)) {
         return;
     }
-    m_syncCallback = nullptr;
-    const QPoint committed = m_pendingPos;
-    const uint64_t gen = m_syncGeneration;
-    // Defer unlocking until after Qt drains any QMouseEvents already queued
-    // before this compositor sync, ensuring strictly 1:1 pointer tracking.
-    QTimer::singleShot(0, this, [this, committed, gen]() {
-        if (gen != m_syncGeneration) {
-            return;
-        }
-        m_appliedPos = committed;
-        m_waitingSync = false;
-    });
-}
 
-void FocusPillWidget::commitDragPosition(int targetX, int targetY) {
     QScreen *scr = currentTargetScreen();
     const QSize sg = scr ? scr->geometry().size() : QSize(1920, 1080);
     const int w = width() > 0 ? width() : 244;
     const int h = height() > 0 ? height() : 96;
+    const int maxX = qMax(8, sg.width() - w - 8);
+    const int maxY = qMax(8, sg.height() - h - 8);
+    const int clampedX = qBound(8, rawX, maxX);
+    const int clampedY = qBound(8, rawY, maxY);
 
-    const int clampedX = qBound(8, targetX, qMax(8, sg.width() - w - 8));
-    const int clampedY = qBound(8, targetY, qMax(8, sg.height() - h - 8));
-    if (clampedX == m_appliedPos.x() && clampedY == m_appliedPos.y()) {
-        return;
+    // Clamp accumulator against dead screen edges so reversing mouse immediately moves back
+    if (clampedX != rawX || clampedY != rawY) {
+        QMutexLocker lock(&m_dragMutex);
+        if (clampedX != rawX) m_dragAccumX = clampedX - m_dragOriginX;
+        if (clampedY != rawY) m_dragAccumY = clampedY - m_dragOriginY;
     }
 
-    m_posX = clampedX;
-    m_posY = clampedY;
-    m_hasCustomPos = true;
-
-    winId();
-    QWindow *win = windowHandle();
-    if (!win) {
-        m_appliedPos = QPoint(m_posX, m_posY);
-        return;
-    }
-
-    if (auto *lw = LayerShellQt::Window::get(win)) {
-        lw->setMargins(QMargins(m_posX, m_posY, 0, 0));
-    }
-
-    wl_display *wlDisp = nullptr;
-    if (qGuiApp) {
-        if (auto *wlApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()) {
-            wlDisp = wlApp->display();
-        }
-    }
-    wl_surface *wlSurf = nullptr;
-    if (auto *wlWin = win->nativeInterface<QNativeInterface::Private::QWaylandWindow>()) {
-        wlSurf = wlWin->surface();
-    }
-
-    if (wlDisp && wlSurf) {
-        static const wl_callback_listener kSyncListener = {
-            &FocusPillWidget::handleWaylandSyncDone
-        };
-        // Commit margin immediately and wait for compositor sync before accepting
-        // the next relative pointer delta so uncommitted moves never compound.
-        wl_surface_commit(wlSurf);
-        m_pendingPos = QPoint(m_posX, m_posY);
-        m_waitingSync = true;
-        m_syncCallback = wl_display_sync(wlDisp);
-        if (m_syncCallback) {
-            wl_callback_add_listener(m_syncCallback, &kSyncListener, this);
-            wl_display_flush(wlDisp);
-        } else {
-            m_waitingSync = false;
-            m_appliedPos = m_pendingPos;
-        }
-    } else {
-        m_appliedPos = QPoint(m_posX, m_posY);
-        win->requestUpdate();
+    if (clampedX != m_posX || clampedY != m_posY) {
+        m_posX = clampedX;
+        m_posY = clampedY;
+        m_hasCustomPos = true;
+        applyLayerPosition(false);
     }
 }
 
 void FocusPillWidget::migrateToScreen(QScreen *nextScr, int newLocalX, int newLocalY) {
     if (!nextScr) return;
-    cancelSyncCallback();
-    m_dragging = false;
+    {
+        QMutexLocker lock(&m_dragMutex);
+        m_dragging = false;
+        m_dragAccumX = 0.0;
+        m_dragAccumY = 0.0;
+    }
     setCursor(Qt::OpenHandCursor);
 
     m_screenName = nextScr->name();
@@ -336,7 +445,6 @@ void FocusPillWidget::migrateToScreen(QScreen *nextScr, int newLocalX, int newLo
 }
 
 void FocusPillWidget::onSettingsChanged() {
-    cancelSyncCallback();
     m_hasCustomPos = false;
     saveCustomPos();
     applyCornerDefault();
@@ -347,10 +455,16 @@ void FocusPillWidget::onSettingsChanged() {
 
 void FocusPillWidget::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {
-        cancelSyncCallback();
-        m_dragging = true;
-        m_dragStartLocal = event->position();
-        m_appliedPos = QPoint(m_posX, m_posY);
+        ensureRelativePointer();
+        {
+            QMutexLocker lock(&m_dragMutex);
+            m_dragging = true;
+            m_dragStartLocal = event->position();
+            m_dragOriginX = m_posX;
+            m_dragOriginY = m_posY;
+            m_dragAccumX = 0.0;
+            m_dragAccumY = 0.0;
+        }
         setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
@@ -360,97 +474,26 @@ void FocusPillWidget::mousePressEvent(QMouseEvent *event) {
 
 void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
     if (m_dragging && (event->buttons() & Qt::LeftButton)) {
-        if (m_waitingSync) {
+        // When zwp_relative_pointer_v1 is active, motion comes strictly from
+        // compositor relative_motion deltas (immune to surface-move feedback).
+        if (m_relPointer) {
             event->accept();
             return;
         }
 
-        const QPointF cur = event->position();
-        const QPointF delta = cur - m_dragStartLocal;
-        const int rawX = qRound(m_appliedPos.x() + delta.x());
-        const int rawY = qRound(m_appliedPos.y() + delta.y());
-        if (rawX != m_appliedPos.x() || rawY != m_appliedPos.y()) {
-            // Check if dragging crosses onto a neighboring monitor
-            QScreen *curScr = currentTargetScreen();
-            const auto screens = QGuiApplication::screens();
-            if (curScr && screens.size() > 1) {
-                const QRect curG = curScr->geometry();
-                const int w = width() > 0 ? width() : 244;
-                const int h = height() > 0 ? height() : 96;
-
-                // Probe global position slightly past the crossed edge
-                int probeGX = curG.x() + rawX + qRound(m_dragStartLocal.x());
-                int probeGY = curG.y() + rawY + qRound(m_dragStartLocal.y());
-                enum class CrossDir { None, Down, Up, Right, Left };
-                CrossDir dir = CrossDir::None;
-                if (rawY + h > curG.height() + 2) {
-                    probeGY = curG.bottom() + 24;
-                    dir = CrossDir::Down;
-                } else if (rawY < -2) {
-                    probeGY = curG.top() - 24;
-                    dir = CrossDir::Up;
-                } else if (rawX + w > curG.width() + 2) {
-                    probeGX = curG.right() + 24;
-                    dir = CrossDir::Right;
-                } else if (rawX < -2) {
-                    probeGX = curG.left() - 24;
-                    dir = CrossDir::Left;
-                }
-
-                if (dir != CrossDir::None) {
-                    QScreen *target = nullptr;
-                    for (QScreen *cand : screens) {
-                        if (!cand || cand == curScr) continue;
-                        if (cand->geometry().contains(QPoint(probeGX, probeGY))) {
-                            target = cand;
-                            break;
-                        }
-                    }
-                    // Fallback when screens have mismatched widths/heights (e.g. wider bottom screen -> narrower top screen)
-                    if (!target) {
-                        int bestDist = INT_MAX;
-                        for (QScreen *cand : screens) {
-                            if (!cand || cand == curScr) continue;
-                            const QRect ng = cand->geometry();
-                            bool matchDir = false;
-                            int dist = 0;
-                            if (dir == CrossDir::Down && ng.top() >= curG.bottom() - 8) {
-                                matchDir = true;
-                                dist = qAbs(ng.center().x() - probeGX);
-                            } else if (dir == CrossDir::Up && ng.bottom() <= curG.top() + 8) {
-                                matchDir = true;
-                                dist = qAbs(ng.center().x() - probeGX);
-                            } else if (dir == CrossDir::Right && ng.left() >= curG.right() - 8) {
-                                matchDir = true;
-                                dist = qAbs(ng.center().y() - probeGY);
-                            } else if (dir == CrossDir::Left && ng.right() <= curG.left() + 8) {
-                                matchDir = true;
-                                dist = qAbs(ng.center().y() - probeGY);
-                            }
-                            if (matchDir && dist < bestDist) {
-                                bestDist = dist;
-                                target = cand;
-                            }
-                        }
-                    }
-
-                    if (target) {
-                        const QRect ng = target->geometry();
-                        int nx = (curG.x() + rawX) - ng.x();
-                        int ny = (curG.y() + rawY) - ng.y();
-                        if (dir == CrossDir::Down) ny = 56;
-                        else if (dir == CrossDir::Up) ny = ng.height() - h - 24;
-                        else if (dir == CrossDir::Right) nx = 20;
-                        else if (dir == CrossDir::Left) nx = ng.width() - w - 20;
-
-                        migrateToScreen(target, nx, ny);
-                        event->accept();
-                        return;
-                    }
-                }
+        // Non-Wayland fallback
+        const QPointF delta = event->position() - m_dragStartLocal;
+        const int rawX = qRound(m_posX + delta.x());
+        const int rawY = qRound(m_posY + delta.y());
+        if (rawX != m_posX || rawY != m_posY) {
+            if (tryCrossMonitor(rawX, rawY)) {
+                event->accept();
+                return;
             }
-
-            commitDragPosition(rawX, rawY);
+            m_posX = rawX;
+            m_posY = rawY;
+            m_hasCustomPos = true;
+            applyLayerPosition(false);
         }
         event->accept();
         return;
@@ -459,13 +502,19 @@ void FocusPillWidget::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void FocusPillWidget::mouseReleaseEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && m_dragging) {
-        cancelSyncCallback();
-        m_dragging = false;
-        setCursor(Qt::OpenHandCursor);
-        saveCustomPos();
-        event->accept();
-        return;
+    if (event->button() == Qt::LeftButton) {
+        bool wasDragging = false;
+        {
+            QMutexLocker lock(&m_dragMutex);
+            wasDragging = m_dragging;
+            m_dragging = false;
+        }
+        if (wasDragging) {
+            setCursor(Qt::OpenHandCursor);
+            saveCustomPos();
+            event->accept();
+            return;
+        }
     }
     QWidget::mouseReleaseEvent(event);
 }

@@ -1,12 +1,30 @@
 cmake_minimum_required(VERSION 3.20)
-project(wl_shimeji_qt LANGUAGES CXX)
+project(wl_shimeji_qt LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(LayerShellQt REQUIRED)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
+set(REL_PTR_XML "/usr/share/wayland-protocols/unstable/relative-pointer/relative-pointer-unstable-v1.xml")
+set(REL_PTR_H "${CMAKE_CURRENT_BINARY_DIR}/relative-pointer-unstable-v1-client-protocol.h")
+set(REL_PTR_C "${CMAKE_CURRENT_BINARY_DIR}/relative-pointer-unstable-v1-protocol.c")
+
+add_custom_command(
+    OUTPUT "${REL_PTR_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${REL_PTR_XML}" "${REL_PTR_H}"
+    DEPENDS "${REL_PTR_XML}"
+    COMMENT "Generating relative-pointer-unstable-v1 client header"
+)
+add_custom_command(
+    OUTPUT "${REL_PTR_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${REL_PTR_XML}" "${REL_PTR_C}"
+    DEPENDS "${REL_PTR_XML}"
+    COMMENT "Generating relative-pointer-unstable-v1 protocol code"
+)
 
 add_executable(wl-shimeji-qt
     main.cpp
@@ -28,12 +46,15 @@ add_executable(wl-shimeji-qt
     umbriel_controller.cpp
     config_window.h
     config_window.cpp
+    "${REL_PTR_H}"
+    "${REL_PTR_C}"
 )
+
+target_include_directories(wl-shimeji-qt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_link_libraries(wl-shimeji-qt PRIVATE
     Qt6::Core
     Qt6::Gui
-    Qt6::GuiPrivate
     Qt6::Widgets
     LayerShellQt::Interface
     wayland-client
