@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QColor>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
+#include <QObject>
 #include <QPoint>
 #include <QScreen>
 #include <QString>
+#include <QTimer>
 
 namespace NoctaliaTheme {
 
@@ -32,29 +35,75 @@ inline QScreen *resolveScreen(const QString &outputName, int outX = 0, int outY 
     return QGuiApplication::primaryScreen();
 }
 
-// Noctalia Shell (M3 Fruit Salad Dark) palette
-inline constexpr const char *Bg               = "#130f14";
-inline constexpr const char *Surface          = "#19141b";
-inline constexpr const char *SurfaceContainer = "#211a24";
-inline constexpr const char *SurfaceHover     = "#2c2330";
-inline constexpr const char *Border           = "#342a3b";
-inline constexpr const char *BorderSubtle     = "#261e2c";
+// Dynamic Noctalia Shell palette (live-loaded from ~/.config/gtk-3.0/{gtk,colors}.css,
+// with Material 3 Fruit Salad Dark defaults as fallback).
+inline QString Bg               = QStringLiteral("#130f14");
+inline QString Surface          = QStringLiteral("#19141b");
+inline QString SurfaceContainer = QStringLiteral("#211a24");
+inline QString SurfaceHover     = QStringLiteral("#2c2330");
+inline QString Border           = QStringLiteral("#342a3b");
+inline QString BorderSubtle     = QStringLiteral("#261e2c");
 
-inline constexpr const char *Primary          = "#d6b4fc";
-inline constexpr const char *PrimaryHover     = "#e3caff";
-inline constexpr const char *OnPrimary        = "#221430";
-inline constexpr const char *PrimaryContainer = "#4a3563";
-inline constexpr const char *SwitchTrackOn    = "#8c61c2";
-inline constexpr const char *SwitchTrackOff   = "#3a2f42";
+inline QString Primary          = QStringLiteral("#d6b4fc");
+inline QString PrimaryHover     = QStringLiteral("#e3caff");
+inline QString OnPrimary        = QStringLiteral("#221430");
+inline QString PrimaryContainer = QStringLiteral("#4a3563");
+inline QString SwitchTrackOn    = QStringLiteral("#8c61c2");
+inline QString SwitchTrackOff   = QStringLiteral("#3a2f42");
 
-inline constexpr const char *TextPrimary      = "#f2eaf7";
-inline constexpr const char *TextSecondary    = "#9f92a8";
-inline constexpr const char *Danger           = "#f28b9f";
-inline constexpr const char *Success          = "#a8e6b8";
+inline QString TextPrimary      = QStringLiteral("#f2eaf7");
+inline QString TextSecondary    = QStringLiteral("#9f92a8");
+inline QString Danger           = QStringLiteral("#f28b9f");
+inline QString Success          = QStringLiteral("#a8e6b8");
 
-inline QColor bgColor(int alpha = 242)      { return QColor(23, 18, 26, alpha); }
-inline QColor borderColor(int alpha = 190)  { return QColor(62, 50, 72, alpha); }
-inline QColor primaryColor()                { return QColor(214, 180, 252); }
-inline QColor successColor()                { return QColor(168, 230, 184); }
+inline QColor bgColor(int alpha = 242) {
+    QColor c(Surface);
+    c.setAlpha(alpha);
+    return c;
+}
+inline QColor borderColor(int alpha = 190) {
+    QColor c(Border);
+    c.setAlpha(alpha);
+    return c;
+}
+inline QColor primaryColor(int alpha = 255) {
+    QColor c(Primary);
+    c.setAlpha(alpha);
+    return c;
+}
+inline QColor successColor(int alpha = 255) {
+    QColor c(Success);
+    c.setAlpha(alpha);
+    return c;
+}
+inline QColor dangerColor(int alpha = 255) {
+    QColor c(Danger);
+    c.setAlpha(alpha);
+    return c;
+}
+
+// Reloads tokens from Noctalia's live GTK CSS files. Returns true if any color changed.
+bool reload();
+
+class ThemeWatcher : public QObject {
+    Q_OBJECT
+public:
+    explicit ThemeWatcher(QObject *parent = nullptr);
+
+signals:
+    void themeChanged();
+
+private slots:
+    void scheduleReload();
+    void doReload();
+
+private:
+    void rearmWatcher();
+
+    QFileSystemWatcher m_watcher;
+    QTimer m_debounce;
+};
+
+ThemeWatcher *watcher();
 
 } // namespace NoctaliaTheme

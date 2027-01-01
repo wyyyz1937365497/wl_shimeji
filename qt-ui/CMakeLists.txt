@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
 find_package(LayerShellQt REQUIRED)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -29,6 +29,7 @@ add_custom_command(
 add_executable(wl-shimeji-qt
     main.cpp
     theme.h
+    theme.cpp
     noctalia_widgets.h
     shimeji_bridge.h
     shimeji_bridge.cpp
@@ -36,6 +37,10 @@ add_executable(wl-shimeji-qt
     focus_manager.cpp
     media_controller.h
     media_controller.cpp
+    gpu_monitor.h
+    gpu_monitor.cpp
+    gpu_widget.h
+    gpu_widget.cpp
     bubble_menu.h
     bubble_menu.cpp
     focus_pill.h
@@ -56,6 +61,7 @@ target_link_libraries(wl-shimeji-qt PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     LayerShellQt::Interface
     wayland-client
 )

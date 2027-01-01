@@ -85,6 +85,18 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
     btnRow->addWidget(cfgBtn);
     root->addLayout(btnRow);
 
+    loadCustomPos();
+    ensureRelativePointer();
+    applyTheme();
+    connect(NoctaliaTheme::watcher(), &NoctaliaTheme::ThemeWatcher::themeChanged,
+            this, &FocusPillWidget::applyTheme);
+    connect(m_focus, &FocusManager::stateChanged, this, &FocusPillWidget::refresh);
+    connect(m_focus, &FocusManager::settingsChanged, this, &FocusPillWidget::onSettingsChanged);
+}
+
+void FocusPillWidget::applyTheme() {
+    m_phaseLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px; font-weight: 700;").arg(NoctaliaTheme::TextPrimary));
     setStyleSheet(QStringLiteral(R"(
         QPushButton#pillBtn {
             background: %1;
@@ -104,12 +116,8 @@ FocusPillWidget::FocusPillWidget(FocusManager *focus, QWidget *parent)
         NoctaliaTheme::Border,
         NoctaliaTheme::SurfaceHover,
         NoctaliaTheme::Primary));
-
-    loadCustomPos();
-    ensureRelativePointer();
-    connect(m_focus, &FocusManager::stateChanged, this, &FocusPillWidget::refresh);
-    connect(m_focus, &FocusManager::settingsChanged, this, &FocusPillWidget::onSettingsChanged);
     refresh();
+    update();
 }
 
 QScreen *FocusPillWidget::currentTargetScreen() const {
@@ -542,8 +550,7 @@ void FocusPillWidget::refresh() {
     }
 
     const bool isStudy = (m_focus->phase() == FocusManager::Phase::Study);
-    const QString accent = isStudy ? QString::fromLatin1(NoctaliaTheme::Primary)
-                                   : QString::fromLatin1(NoctaliaTheme::Success);
+    const QString accent = isStudy ? NoctaliaTheme::Primary : NoctaliaTheme::Success;
     m_phaseLabel->setText(
         QStringLiteral("%1 %2 · #%3")
             .arg(isStudy ? QStringLiteral("📖") : QStringLiteral("☕"))

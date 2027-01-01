@@ -1,5 +1,6 @@
 #include "config_window.h"
 #include "focus_manager.h"
+#include "gpu_monitor.h"
 #include "shimeji_bridge.h"
 #include "theme.h"
 #include "umbriel_controller.h"
@@ -13,8 +14,9 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
-ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWidget *parent)
-    : QDialog(parent), m_focus(focus), m_umbriel(umbriel) {
+ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel,
+                           GpuMonitor *gpu, QWidget *parent)
+    : QDialog(parent), m_focus(focus), m_umbriel(umbriel), m_gpu(gpu) {
     setWindowTitle(QStringLiteral("设置 · wl_shimeji"));
     resize(860, 620);
 
@@ -46,6 +48,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWid
         onSaveShimejiConfig();
         onSaveFocusConfig();
         onSaveUmbrielConfig();
+        onSaveBeszelConfig();
     });
 
     auto *stopBtn = new QPushButton(QStringLiteral("关闭桌宠"), topBar);
@@ -128,6 +131,28 @@ ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWid
     bodyLayout->addWidget(m_stack, 1);
     root->addWidget(body, 1);
 
+    applyTheme();
+
+    connect(NoctaliaTheme::watcher(), &NoctaliaTheme::ThemeWatcher::themeChanged,
+            this, &ConfigWindow::applyTheme);
+    connect(m_focus, &FocusManager::stateChanged, this, &ConfigWindow::refreshFocusSummary);
+    connect(m_umbriel, &UmbrielController::activeWindowChanged, this, [this](const ActiveWindowInfo &win) {
+        if (!m_activeWinLabel) return;
+        m_activeWinLabel->setText(
+            QStringLiteral("当前焦点窗口：%1  ·  %2  (%3×%4)")
+                .arg(win.appId, win.title.left(34))
+                .arg(win.rect.width())
+                .arg(win.rect.height()));
+    });
+    connect(m_umbriel, &UmbrielController::stickyNotesChanged, this, &ConfigWindow::reloadStickyNotes);
+    if (m_gpu) {
+        connect(m_gpu, &GpuMonitor::statsChanged, this, &ConfigWindow::refreshBeszelStatus);
+    }
+    selectNav(0);
+    reloadAll();
+}
+
+void ConfigWindow::applyTheme() {
     setStyleSheet(QStringLiteral(R"(
         QDialog {
             background-color: %1;
@@ -284,19 +309,7 @@ ConfigWindow::ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWid
         NoctaliaTheme::Surface,
         NoctaliaTheme::PrimaryHover,
         NoctaliaTheme::TextSecondary));
-
-    connect(m_focus, &FocusManager::stateChanged, this, &ConfigWindow::refreshFocusSummary);
-    connect(m_umbriel, &UmbrielController::activeWindowChanged, this, [this](const ActiveWindowInfo &win) {
-        if (!m_activeWinLabel) return;
-        m_activeWinLabel->setText(
-            QStringLiteral("当前焦点窗口：%1  ·  %2  (%3×%4)")
-                .arg(win.appId, win.title.left(34))
-                .arg(win.rect.width())
-                .arg(win.rect.height()));
-    });
-    connect(m_umbriel, &UmbrielController::stickyNotesChanged, this, &ConfigWindow::reloadStickyNotes);
-    selectNav(0);
-    reloadAll();
+    update();
 }
 
 QWidget *ConfigWindow::wrapPage(const QString &title, const QList<NoctaliaCard *> &cards, QWidget *extraFooter) {
@@ -542,6 +555,115 @@ QWidget *ConfigWindow::buildFocusPage() {
 }
 
 QWidget *ConfigWindow::buildWindowIntegrationPage() {
+    auto *beszelCard = new NoctaliaCard(QStringLiteral("🖥 Beszel 探针（工作站 GPU 温度 / 显存监控）"), this);
+
+    m_beszelEnableSwitch = new NoctaliaSwitch(beszelCard);
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("启用 Beszel GPU 监控与高温提醒"),
+        QStringLiteral("直接通过 Beszel Hub API 拉取工作站 GPU 负载、功耗、温度与显存曲线"),
+        m_beszelEnableSwitch, beszelCard));
+
+    m_gpuWidgetSwitch = new NoctaliaSwitch(beszelCard);
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("显示桌面独立 GPU 监控方块"),
+        QStringLiteral("实时展示 GPU 负载、功耗、温度与显存（折线/柱状图切换 + 拖拽）"),
+        m_gpuWidgetSwitch, beszelCard));
+
+    m_cpuWidgetSwitch = new NoctaliaSwitch(beszelCard);
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("显示桌面独立 CPU / 内存监控方块"),
+        QStringLiteral("实时展示工作站 CPU 负载、温度与内存（可与 GPU 方块互相弹性碰撞）"),
+        m_cpuWidgetSwitch, beszelCard));
+
+    m_gpuBumpSwitch = new NoctaliaSwitch(beszelCard);
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("允许桌宠推撞监控方块互动"),
+        QStringLiteral("PixelCat 路过会撞飞方块并带物理弹跳，空闲时还会偶尔主动跑去推它一下"),
+        m_gpuBumpSwitch, beszelCard));
+
+    m_beszelUrlEdit = new QLineEdit(beszelCard);
+    m_beszelUrlEdit->setObjectName("settingInput");
+    m_beszelUrlEdit->setMinimumWidth(290);
+    m_beszelUrlEdit->setPlaceholderText(QStringLiteral("https://beszel.example.com"));
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("Beszel Hub 地址"),
+        QStringLiteral("你的 Beszel 面板访问地址（包含 https:// 或 http://）"),
+        m_beszelUrlEdit, beszelCard));
+
+    m_beszelEmailEdit = new QLineEdit(beszelCard);
+    m_beszelEmailEdit->setObjectName("settingInput");
+    m_beszelEmailEdit->setMinimumWidth(290);
+    m_beszelEmailEdit->setPlaceholderText(QStringLiteral("name@example.com"));
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("登录邮箱 / 账号"),
+        QStringLiteral("Beszel 登录使用的邮箱或用户名"),
+        m_beszelEmailEdit, beszelCard));
+
+    auto *passWrap = new QWidget(beszelCard);
+    auto *passRow = new QHBoxLayout(passWrap);
+    passRow->setContentsMargins(0, 0, 0, 0);
+    passRow->setSpacing(6);
+    m_beszelPassEdit = new QLineEdit(passWrap);
+    m_beszelPassEdit->setObjectName("settingInput");
+    m_beszelPassEdit->setMinimumWidth(246);
+    m_beszelPassEdit->setEchoMode(QLineEdit::Password);
+    m_beszelPassEdit->setPlaceholderText(QStringLiteral("输入 Beszel 登录密码"));
+    auto *peekBtn = new QPushButton(QStringLiteral("👁"), passWrap);
+    peekBtn->setObjectName("outlinedBtn");
+    peekBtn->setCheckable(true);
+    peekBtn->setFixedWidth(38);
+    peekBtn->setCursor(Qt::PointingHandCursor);
+    peekBtn->setToolTip(QStringLiteral("显示/隐藏密码"));
+    connect(peekBtn, &QPushButton::toggled, this, [this](bool show) {
+        m_beszelPassEdit->setEchoMode(show ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    passRow->addWidget(m_beszelPassEdit);
+    passRow->addWidget(peekBtn);
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("登录密码"),
+        QStringLiteral("仅保存在本机 600 权限配置文件中（~/.config/wl_shimeji/wl_shimeji_qt.conf）"),
+        passWrap, beszelCard));
+
+    m_beszelSystemEdit = new QLineEdit(beszelCard);
+    m_beszelSystemEdit->setObjectName("settingInput");
+    m_beszelSystemEdit->setMinimumWidth(290);
+    m_beszelSystemEdit->setPlaceholderText(QStringLiteral("留空自动匹配带 GPU 的在线主机"));
+    beszelCard->addRow(new NoctaliaSettingRow(
+        QStringLiteral("目标客户端名称"),
+        QStringLiteral("Beszel 面板里显示的客户端名称，留空则自动选择在线的 GPU 主机"),
+        m_beszelSystemEdit, beszelCard));
+
+    auto *beszelBtnWrap = new QWidget(beszelCard);
+    auto *beszelBtnRow = new QHBoxLayout(beszelBtnWrap);
+    beszelBtnRow->setContentsMargins(0, 4, 0, 0);
+    beszelBtnRow->setSpacing(10);
+    auto *beszelSaveBtn = new QPushButton(QStringLiteral("🔗 保存并测试连接"), beszelBtnWrap);
+    beszelSaveBtn->setObjectName("primaryPillBtn");
+    beszelSaveBtn->setCursor(Qt::PointingHandCursor);
+    connect(beszelSaveBtn, &QPushButton::clicked, this, &ConfigWindow::onSaveBeszelConfig);
+
+    auto *nudgeBtn = new QPushButton(QStringLiteral("🐾 让桌宠推一下"), beszelBtnWrap);
+    nudgeBtn->setObjectName("outlinedBtn");
+    nudgeBtn->setCursor(Qt::PointingHandCursor);
+    connect(nudgeBtn, &QPushButton::clicked, this, &ConfigWindow::triggerGpuNudgeRequested);
+
+    auto *resetPosBtn = new QPushButton(QStringLiteral("↩ 重置方块位置"), beszelBtnWrap);
+    resetPosBtn->setObjectName("outlinedBtn");
+    resetPosBtn->setCursor(Qt::PointingHandCursor);
+    connect(resetPosBtn, &QPushButton::clicked, this, &ConfigWindow::resetGpuWidgetPosRequested);
+
+    beszelBtnRow->addWidget(beszelSaveBtn, 0);
+    beszelBtnRow->addWidget(nudgeBtn, 0);
+    beszelBtnRow->addWidget(resetPosBtn, 0);
+    beszelBtnRow->addStretch();
+    beszelCard->addWidget(beszelBtnWrap);
+
+    m_beszelStatusLabel = new QLabel(beszelCard);
+    m_beszelStatusLabel->setWordWrap(true);
+    m_beszelStatusLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::TextSecondary));
+    beszelCard->addWidget(m_beszelStatusLabel);
+
     auto *antiCard = new NoctaliaCard(QStringLiteral("防摸鱼监督（50 分钟专注学习期）"), this);
 
     m_activeWinLabel = new QLabel(QStringLiteral("正在连接 Umbriel 合成器监听当前窗口..."), antiCard);
@@ -708,7 +830,7 @@ QWidget *ConfigWindow::buildWindowIntegrationPage() {
     noteBtnsRow->addStretch();
     notesCard->addWidget(noteBtnsWrap);
 
-    return wrapPage(QStringLiteral("🧩  窗口与联动"), {antiCard, appCard, tilingCard, fxCard, notesCard});
+    return wrapPage(QStringLiteral("🧩  窗口与联动"), {beszelCard, antiCard, appCard, tilingCard, fxCard, notesCard});
 }
 
 QWidget *ConfigWindow::buildMascotsPage() {
@@ -839,6 +961,18 @@ void ConfigWindow::reloadAll() {
                 .arg(win.appId, win.title.left(34))
                 .arg(win.rect.width())
                 .arg(win.rect.height()));
+    }
+
+    if (m_gpu && m_beszelEnableSwitch) {
+        m_beszelEnableSwitch->setChecked(m_gpu->enabled());
+        m_gpuWidgetSwitch->setChecked(m_gpu->widgetVisible());
+        m_cpuWidgetSwitch->setChecked(m_gpu->cpuWidgetVisible());
+        m_gpuBumpSwitch->setChecked(m_gpu->bumpEnabled());
+        m_beszelUrlEdit->setText(m_gpu->hubUrl());
+        m_beszelEmailEdit->setText(m_gpu->email());
+        m_beszelPassEdit->setText(m_gpu->password());
+        m_beszelSystemEdit->setText(m_gpu->systemName());
+        refreshBeszelStatus();
     }
 
     reloadPrototypes();
@@ -998,4 +1132,37 @@ void ConfigWindow::onImportArchive() {
     } else {
         QMessageBox::warning(this, QStringLiteral("导入失败"), err);
     }
+}
+
+void ConfigWindow::openIntegrationsTab() {
+    selectNav(3);
+}
+
+void ConfigWindow::onSaveBeszelConfig() {
+    if (!m_gpu || !m_beszelEnableSwitch) return;
+    m_gpu->setConfig(
+        m_beszelEnableSwitch->isChecked(),
+        m_beszelUrlEdit->text(),
+        m_beszelEmailEdit->text(),
+        m_beszelPassEdit->text(),
+        m_beszelSystemEdit->text(),
+        m_gpuWidgetSwitch->isChecked(),
+        m_cpuWidgetSwitch->isChecked(),
+        m_gpuBumpSwitch->isChecked());
+    refreshBeszelStatus();
+}
+
+void ConfigWindow::refreshBeszelStatus() {
+    if (!m_gpu || !m_beszelStatusLabel) return;
+    const QString txt = m_gpu->statusText();
+    QString col = NoctaliaTheme::TextSecondary;
+    if (m_gpu->online()) {
+        col = NoctaliaTheme::Success;
+    } else if (txt.startsWith(QStringLiteral("❌")) || txt.startsWith(QStringLiteral("⚠"))) {
+        col = NoctaliaTheme::Danger;
+    } else if (txt.contains(QStringLiteral("正在连接"))) {
+        col = NoctaliaTheme::Primary;
+    }
+    m_beszelStatusLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(col));
+    m_beszelStatusLabel->setText(txt);
 }

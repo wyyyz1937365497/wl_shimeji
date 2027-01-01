@@ -3,6 +3,8 @@
 #include "media_controller.h"
 #include "theme.h"
 
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -46,6 +48,10 @@ UmbrielController::UmbrielController(FocusManager *focus, MediaController *media
 
     m_pulseRestoreTimer.setSingleShot(true);
     connect(&m_pulseRestoreTimer, &QTimer::timeout, this, &UmbrielController::onPulseTimerExpired);
+
+    m_hwTimer.setInterval(15000);
+    connect(&m_hwTimer, &QTimer::timeout, this, &UmbrielController::pollHardwareStatus);
+    m_hwTimer.start();
 
     connect(m_focus, &FocusManager::stateChanged, this, &UmbrielController::onFocusStateChanged);
     if (m_media) {
@@ -785,4 +791,117 @@ void UmbrielController::onMascotDodged(uint32_t mascotId, const QString &outputN
             ToastKind::Info, 1500, false, false, false,
             outputName, outX, outY, x, topY, screenW, screenH);
     }
+}
+
+void UmbrielController::pollHardwareStatus() {
+    auto readTrimmed = [](const QString &path) -> QString {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+        return QString::fromUtf8(f.readAll()).trimmed();
+    };
+
+    if (m_cpuThermalPath.isEmpty()) {
+        QDir dir(QStringLiteral("/sys/class/thermal"));
+        const QStringList zones = dir.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs);
+        for (const QString &z : zones) {
+            const QString type = readTrimmed(dir.filePath(z + QStringLiteral("/type")));
+            if (type == QLatin1String("x86_pkg_temp") || type == QLatin1String("TCPU")) {
+                m_cpuThermalPath = dir.filePath(z + QStringLiteral("/temp"));
+                if (type == QLatin1String("x86_pkg_temp")) break;
+            }
+        }
+    }
+
+    bool okAc = false;
+    const int acOnline = readTrimmed(QStringLiteral("/sys/class/power_supply/AC/online")).toInt(&okAc);
+    bool okBat = false;
+    const int batCap = readTrimmed(QStringLiteral("/sys/class/power_supply/BAT0/capacity")).toInt(&okBat);
+    bool okTemp = false;
+    const int tempMilliC = m_cpuThermalPath.isEmpty() ? 0 : readTrimmed(m_cpuThermalPath).toInt(&okTemp);
+    const int tempC = okTemp ? (tempMilliC / 1000) : 0;
+
+    if (!m_hasPrimaryMascot || m_inDistraction) {
+        if (okAc) m_lastAcOnline = acOnline;
+        return;
+    }
+
+    QScreen *scr = NoctaliaTheme::resolveScreen(m_primaryOutput, m_primaryOutX, m_primaryOutY);
+    const QRect sg = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
+    const QString outName = scr ? scr->name() : m_primaryOutput;
+
+    if (okAc && m_lastAcOnline == 0 && acOnline == 1) {
+        if (m_effectsEnabled && m_phaseEffect) {
+            pulseBorder("#a8e6b8ff", 3, 600);
+        }
+        emit toastRequested(
+            m_primaryMascotId,
+            QStringLiteral("⚡ 接上电源啦，满血复活！"),
+            ToastKind::Celebration, 3200, false, false, false,
+            outName, sg.x(), sg.y(),
+            sg.width() - 210, sg.height() - 160, sg.width(), sg.height());
+    }
+    if (okAc) m_lastAcOnline = acOnline;
+
+    if (okAc && acOnline == 0 && okBat && batCap > 0 && batCap <= 20) {
+        if (!m_lowBatCooldown.isValid() || m_lowBatCooldown.elapsed() > 15 * 60 * 1000) {
+            m_lowBatCooldown.start();
+            emit toastRequested(
+                m_primaryMascotId,
+                QStringLiteral("🪫 电量只剩 %1% 啦，快插电吧~").arg(batCap),
+                ToastKind::Warning, 4500, false, false, false,
+                outName, sg.x(), sg.y(),
+                sg.width() - 210, sg.height() - 160, sg.width(), sg.height());
+            return;
+        }
+    }
+
+    if (okTemp && tempC >= 82) {
+        if (!m_hotTempCooldown.isValid() || m_hotTempCooldown.elapsed() > 5 * 60 * 1000) {
+            m_hotTempCooldown.start();
+            emit toastRequested(
+                m_primaryMascotId,
+                QStringLiteral("🔥 CPU 有点烫 (%1°C)，歇会儿降降温~").arg(tempC),
+                ToastKind::Warning, 4000, false, false, false,
+                outName, sg.x(), sg.y(),
+                sg.width() - 210, sg.height() - 160, sg.width(), sg.height());
+        }
+    }
+}
+
+void UmbrielController::showPrimaryToast(const QString &text, ToastKind kind, int durationMs) {
+    if (!m_hasPrimaryMascot || m_inDistraction) return;
+    QScreen *scr = NoctaliaTheme::resolveScreen(m_primaryOutput, m_primaryOutX, m_primaryOutY);
+    const QRect sg = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
+    const QString outName = scr ? scr->name() : m_primaryOutput;
+    emit toastRequested(
+        m_primaryMascotId, text, kind, durationMs, false, false, false,
+        outName, sg.x(), sg.y(),
+        sg.width() - 210, sg.height() - 160, sg.width(), sg.height());
+}
+
+void UmbrielController::nudgeAtGlobalPoint(int globalX, int globalY, const QString &toastText,
+                                           const QString &outputName, int outX, int outY,
+                                           int localX, int localY, int screenW, int screenH) {
+    if (m_inDistraction) return;
+    if (m_hasPrimaryMascot) {
+        sendShimejiCmd(QStringLiteral("PERCH_GLOBAL %1 %2 %3 PushSplit")
+                           .arg(m_primaryMascotId)
+                           .arg(globalX)
+                           .arg(globalY)
+                           .toUtf8());
+    } else {
+        sendShimejiCmd("BEHAVIOR PushSplit");
+    }
+
+    if (!toastText.isEmpty()) {
+        emit toastRequested(
+            m_primaryMascotId, toastText, ToastKind::Prank, 3000, false, false, false,
+            outputName, outX, outY, localX, localY, screenW, screenH);
+    }
+
+    QTimer::singleShot(1800, this, [this]() {
+        if (!m_inDistraction && !m_inCodingCompanion) {
+            sendShimejiCmd("BEHAVIOR Wander");
+        }
+    });
 }

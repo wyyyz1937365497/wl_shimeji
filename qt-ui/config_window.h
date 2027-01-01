@@ -12,24 +12,34 @@
 #include <QStackedWidget>
 
 class FocusManager;
+class GpuMonitor;
 class UmbrielController;
 
 class ConfigWindow : public QDialog {
     Q_OBJECT
 public:
-    explicit ConfigWindow(FocusManager *focus, UmbrielController *umbriel, QWidget *parent = nullptr);
+    explicit ConfigWindow(FocusManager *focus, UmbrielController *umbriel,
+                          GpuMonitor *gpu = nullptr, QWidget *parent = nullptr);
 
     void reloadAll();
+    void openIntegrationsTab();
+
+signals:
+    void triggerGpuNudgeRequested();
+    void resetGpuWidgetPosRequested();
 
 private slots:
     void onSaveShimejiConfig();
     void onSaveFocusConfig();
     void onSaveUmbrielConfig();
+    void onSaveBeszelConfig();
+    void refreshBeszelStatus();
     void onSummonSelected();
     void onImportPng();
     void onImportArchive();
     void onSearchChanged(const QString &query);
     void refreshFocusSummary();
+    void applyTheme();
 
 private:
     QWidget *wrapPage(const QString &title, const QList<NoctaliaCard *> &cards, QWidget *extraFooter = nullptr);
@@ -44,6 +54,7 @@ private:
 
     FocusManager *m_focus;
     UmbrielController *m_umbriel;
+    GpuMonitor *m_gpu = nullptr;
 
     QLineEdit *m_searchInput = nullptr;
     QList<QPushButton *> m_navButtons;
@@ -97,4 +108,15 @@ private:
     NoctaliaSwitch *m_splitPrankSwitch = nullptr;
     NoctaliaSwitch *m_mediaDanceSwitch = nullptr;
     QListWidget *m_notesList = nullptr;
+
+    // Beszel GPU probe controls
+    NoctaliaSwitch *m_beszelEnableSwitch = nullptr;
+    NoctaliaSwitch *m_gpuWidgetSwitch = nullptr;
+    NoctaliaSwitch *m_cpuWidgetSwitch = nullptr;
+    NoctaliaSwitch *m_gpuBumpSwitch = nullptr;
+    QLineEdit *m_beszelUrlEdit = nullptr;
+    QLineEdit *m_beszelEmailEdit = nullptr;
+    QLineEdit *m_beszelPassEdit = nullptr;
+    QLineEdit *m_beszelSystemEdit = nullptr;
+    QLabel *m_beszelStatusLabel = nullptr;
 };

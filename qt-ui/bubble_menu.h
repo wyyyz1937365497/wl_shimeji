@@ -36,6 +36,7 @@ protected:
 private slots:
     void refreshFocusUi();
     void refreshMediaUi();
+    void applyTheme();
 
 private:
     void positionLayer(const QString &outputName, int outX, int outY,

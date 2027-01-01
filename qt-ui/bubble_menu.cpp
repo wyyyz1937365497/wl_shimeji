@@ -172,6 +172,34 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
     bottomRow->addWidget(closeBtn);
     outer->addLayout(bottomRow);
 
+    applyTheme();
+
+    connect(NoctaliaTheme::watcher(), &NoctaliaTheme::ThemeWatcher::themeChanged,
+            this, &BubbleMenuWidget::applyTheme);
+    connect(m_focus, &FocusManager::stateChanged, this, &BubbleMenuWidget::refreshFocusUi);
+    connect(m_focus, &FocusManager::settingsChanged, this, &BubbleMenuWidget::refreshFocusUi);
+    if (m_media) {
+        connect(m_media, &MediaController::mediaChanged, this, &BubbleMenuWidget::refreshMediaUi);
+    }
+    refreshFocusUi();
+    refreshMediaUi();
+}
+
+void BubbleMenuWidget::applyTheme() {
+    m_titleLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 13px; font-weight: 700;").arg(NoctaliaTheme::TextPrimary));
+    m_focusBadge->setStyleSheet(
+        QStringLiteral("background: %1; color: %2; border-radius: 8px; padding: 2px 9px; font-size: 11px; font-weight: 600;")
+            .arg(NoctaliaTheme::PrimaryContainer, NoctaliaTheme::Primary));
+    m_focusDetail->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px;").arg(NoctaliaTheme::TextSecondary));
+    m_mediaLabel->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 11px; font-weight: 600;").arg(NoctaliaTheme::Primary));
+
+    const QColor d = NoctaliaTheme::dangerColor();
+    const QString dangerBg = QStringLiteral("rgba(%1, %2, %3, 0.14)").arg(d.red()).arg(d.green()).arg(d.blue());
+    const QString dangerBd = QStringLiteral("rgba(%1, %2, %3, 0.35)").arg(d.red()).arg(d.green()).arg(d.blue());
+
     setStyleSheet(QStringLiteral(R"(
         QWidget#focusBox {
             background: %1;
@@ -217,9 +245,9 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
             border-color: %3;
         }
         QPushButton#dangerSmallBtn {
-            background: rgba(242, 139, 159, 0.14);
+            background: %9;
             color: %8;
-            border: 1px solid rgba(242, 139, 159, 0.35);
+            border: 1px solid %10;
             border-radius: 9px;
             padding: 6px 8px;
             font-size: 11px;
@@ -236,15 +264,11 @@ BubbleMenuWidget::BubbleMenuWidget(FocusManager *focus, MediaController *media, 
         NoctaliaTheme::PrimaryHover,
         NoctaliaTheme::TextPrimary,
         NoctaliaTheme::SurfaceHover,
-        NoctaliaTheme::Danger));
+        NoctaliaTheme::Danger,
+        dangerBg,
+        dangerBd));
 
-    connect(m_focus, &FocusManager::stateChanged, this, &BubbleMenuWidget::refreshFocusUi);
-    connect(m_focus, &FocusManager::settingsChanged, this, &BubbleMenuWidget::refreshFocusUi);
-    if (m_media) {
-        connect(m_media, &MediaController::mediaChanged, this, &BubbleMenuWidget::refreshMediaUi);
-    }
-    refreshFocusUi();
-    refreshMediaUi();
+    update();
 }
 
 void BubbleMenuWidget::refreshMediaUi() {

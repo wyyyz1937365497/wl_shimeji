@@ -2,6 +2,8 @@
 #include "config_window.h"
 #include "focus_manager.h"
 #include "focus_pill.h"
+#include "gpu_monitor.h"
+#include "gpu_widget.h"
 #include "media_controller.h"
 #include "pet_toast_bubble.h"
 #include "shimeji_bridge.h"
@@ -11,6 +13,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QIcon>
 #include <QInputDialog>
@@ -91,13 +94,37 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("wl-shimeji-qt");
     app.setQuitOnLastWindowClosed(false);
 
+    // Load live Noctalia/wallpaper palette before building widgets
+    NoctaliaTheme::reload();
+
     FocusManager focus;
     MediaController media;
+    GpuMonitor gpu;
     UmbrielController umbriel(&focus, &media);
     BubbleMenuWidget menu(&focus, &media);
     FocusPillWidget pill(&focus);
+    GpuWidget gpuWidget(&gpu, &focus, GpuWidget::BlockKind::Gpu);
+    GpuWidget cpuWidget(&gpu, &focus, GpuWidget::BlockKind::Cpu);
+    gpuWidget.setPeerBlock(&cpuWidget);
+    cpuWidget.setPeerBlock(&gpuWidget);
     QHash<uint32_t, PetToastBubble *> toasts;
-    ConfigWindow configWin(&focus, &umbriel);
+    ConfigWindow configWin(&focus, &umbriel, &gpu);
+
+    QElapsedTimer gpuHotCooldown;
+    QObject::connect(&gpu, &GpuMonitor::statsChanged, &app, [&]() {
+        if (gpu.online() && gpu.tempC() >= 82) {
+            if (!gpuHotCooldown.isValid() || gpuHotCooldown.elapsed() > 10 * 60 * 1000) {
+                gpuHotCooldown.start();
+                const QString name = gpu.gpuName().isEmpty() ? QStringLiteral("GPU") : gpu.gpuName();
+                umbriel.showPrimaryToast(
+                    QStringLiteral("🔥 工作站 %1 有点烫 (%2°C · %3W)！")
+                        .arg(name)
+                        .arg(gpu.tempC())
+                        .arg(qRound(gpu.powerW())),
+                    UmbrielController::ToastKind::Warning, 4500);
+            }
+        }
+    });
 
     auto getOrCreateToast = [&](uint32_t mascotId) -> PetToastBubble * {
         if (auto *existing = toasts.value(mascotId, nullptr)) {
@@ -147,6 +174,33 @@ int main(int argc, char *argv[]) {
 
     QObject::connect(&menu, &BubbleMenuWidget::openSettingsRequested, openSettings);
     QObject::connect(&pill, &FocusPillWidget::openSettingsRequested, openSettings);
+    auto openBeszelSettings = [&]() {
+        configWin.openIntegrationsTab();
+        openSettings();
+    };
+    auto onBumpToast = [&](uint32_t mascotId, const QString &text,
+                           const QString &outputName, int outX, int outY,
+                           int anchorX, int topY, int screenW, int screenH) {
+        getOrCreateToast(mascotId)->showToast(
+            text, UmbrielController::ToastKind::Prank, 2600, false, false, false,
+            outputName, outX, outY, anchorX, topY, screenW, screenH);
+    };
+    QObject::connect(&gpuWidget, &GpuWidget::openSettingsRequested, openBeszelSettings);
+    QObject::connect(&cpuWidget, &GpuWidget::openSettingsRequested, openBeszelSettings);
+    QObject::connect(&gpuWidget, &GpuWidget::mascotBumpToastRequested, onBumpToast);
+    QObject::connect(&cpuWidget, &GpuWidget::mascotBumpToastRequested, onBumpToast);
+    QObject::connect(&gpuWidget, &GpuWidget::mascotNudgeRequested,
+                     &umbriel, &UmbrielController::nudgeAtGlobalPoint);
+    QObject::connect(&cpuWidget, &GpuWidget::mascotNudgeRequested,
+                     &umbriel, &UmbrielController::nudgeAtGlobalPoint);
+    QObject::connect(&configWin, &ConfigWindow::triggerGpuNudgeRequested, [&]() {
+        if (gpuWidget.isVisible()) gpuWidget.triggerPlayfulMascotNudge();
+        else if (cpuWidget.isVisible()) cpuWidget.triggerPlayfulMascotNudge();
+    });
+    QObject::connect(&configWin, &ConfigWindow::resetGpuWidgetPosRequested, [&]() {
+        gpuWidget.resetPosition();
+        cpuWidget.resetPosition();
+    });
     QObject::connect(&menu, &BubbleMenuWidget::screenshotWindowRequested, &umbriel, &UmbrielController::screenshotWindow);
     QObject::connect(&menu, &BubbleMenuWidget::screenshotRegionRequested, &umbriel, &UmbrielController::screenshotRegion);
     QObject::connect(&menu, &BubbleMenuWidget::editStickyNoteRequested, editStickyNote);
@@ -183,12 +237,20 @@ int main(int argc, char *argv[]) {
         tray->setToolTip(QStringLiteral("wl_shimeji Qt 桌宠助手"));
         auto *trayMenu = new QMenu();
         auto *actFocus = trayMenu->addAction(QStringLiteral("🎯 开始/暂停 专注模式 (50/10)"));
+        auto *actGpuWidget = trayMenu->addAction(QStringLiteral("🖥 显示/隐藏 GPU 监控方块"));
+        auto *actCpuWidget = trayMenu->addAction(QStringLiteral("🧠 显示/隐藏 CPU 监控方块"));
         auto *actSettings = trayMenu->addAction(QStringLiteral("⚙ 打开配置窗口"));
         auto *actSummon = trayMenu->addAction(QStringLiteral("🐾 召唤 PixelCat"));
         trayMenu->addSeparator();
         auto *actQuit = trayMenu->addAction(QStringLiteral("退出助手"));
 
         QObject::connect(actFocus, &QAction::triggered, &focus, &FocusManager::togglePause);
+        QObject::connect(actGpuWidget, &QAction::triggered, &gpu, [&gpu]() {
+            gpu.setWidgetVisible(!gpu.widgetVisible());
+        });
+        QObject::connect(actCpuWidget, &QAction::triggered, &gpu, [&gpu]() {
+            gpu.setCpuWidgetVisible(!gpu.cpuWidgetVisible());
+        });
         QObject::connect(actSettings, &QAction::triggered, openSettings);
         QObject::connect(actSummon, &QAction::triggered, []() {
             ShimejiBridge::summonMascot(QStringLiteral("PixelCat"));
@@ -196,6 +258,8 @@ int main(int argc, char *argv[]) {
         QObject::connect(actQuit, &QAction::triggered, &app, &QApplication::quit);
         tray->setContextMenu(trayMenu);
         tray->show();
+        QObject::connect(NoctaliaTheme::watcher(), &NoctaliaTheme::ThemeWatcher::themeChanged,
+                         tray, [tray]() { tray->setIcon(makeTrayIcon()); });
     }
 
     const QByteArray sockPath = socketPath().toUtf8();
@@ -245,7 +309,10 @@ int main(int argc, char *argv[]) {
                         const int mx = obj.value("x").toInt(960);
                         const int sw = obj.value("screen_w").toInt(1920);
                         const int sh = obj.value("screen_h").toInt(1080);
+                        const bool dragging = obj.value("dragging").toBool(false);
                         menu.followMascot(id, outName, outX, outY, mx, topY, sw, sh);
+                        gpuWidget.onMascotMove(id, outName, outX, outY, mx, topY, sw, sh, dragging);
+                        cpuWidget.onMascotMove(id, outName, outX, outY, mx, topY, sw, sh, dragging);
                         if (auto *b = toasts.value(id, nullptr)) {
                             b->followMascot(id, outName, outX, outY, mx, topY, sw, sh);
                         }

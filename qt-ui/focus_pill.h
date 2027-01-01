@@ -35,6 +35,7 @@ protected:
 private slots:
     void refresh();
     void onSettingsChanged();
+    void applyTheme();
 
 private:
     QScreen *currentTargetScreen() const;

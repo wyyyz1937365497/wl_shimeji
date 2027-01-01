@@ -68,6 +68,22 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
     m_btnRow->setVisible(false);
     outer->addWidget(m_btnRow);
 
+    applyTheme();
+    connect(NoctaliaTheme::watcher(), &NoctaliaTheme::ThemeWatcher::themeChanged,
+            this, &PetToastBubble::applyTheme);
+
+    m_autoHideTimer.setSingleShot(true);
+    connect(&m_autoHideTimer, &QTimer::timeout, this, &QWidget::hide);
+}
+
+void PetToastBubble::applyTheme() {
+    m_label->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 12px; font-weight: 600;").arg(NoctaliaTheme::TextPrimary));
+
+    const QColor d = NoctaliaTheme::dangerColor();
+    const QString dangerBg = QStringLiteral("rgba(%1, %2, %3, 0.22)").arg(d.red()).arg(d.green()).arg(d.blue());
+    const QString dangerBd = QStringLiteral("rgba(%1, %2, %3, 0.45)").arg(d.red()).arg(d.green()).arg(d.blue());
+
     setStyleSheet(QStringLiteral(R"(
         QPushButton#toastPrimaryBtn {
             background: %1;
@@ -82,9 +98,9 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
             background: %3;
         }
         QPushButton#toastDangerBtn {
-            background: rgba(242, 139, 159, 0.22);
+            background: %9;
             color: %8;
-            border: 1px solid rgba(242, 139, 159, 0.45);
+            border: 1px solid %10;
             border-radius: 8px;
             padding: 5px 10px;
             font-size: 11px;
@@ -113,10 +129,11 @@ PetToastBubble::PetToastBubble(uint32_t mascotId, QWidget *parent)
         NoctaliaTheme::TextPrimary,
         NoctaliaTheme::Border,
         NoctaliaTheme::SurfaceHover,
-        NoctaliaTheme::Danger));
+        NoctaliaTheme::Danger,
+        dangerBg,
+        dangerBd));
 
-    m_autoHideTimer.setSingleShot(true);
-    connect(&m_autoHideTimer, &QTimer::timeout, this, &QWidget::hide);
+    update();
 }
 
 void PetToastBubble::positionLayer(const QString &outputName, int outX, int outY,
@@ -272,13 +289,13 @@ void PetToastBubble::paintEvent(QPaintEvent *) {
 
     QColor borderCol = NoctaliaTheme::borderColor(220);
     if (m_kind == UmbrielController::ToastKind::Warning) {
-        borderCol = QColor(242, 139, 159, 225);
+        borderCol = NoctaliaTheme::dangerColor(225);
     } else if (m_kind == UmbrielController::ToastKind::Celebration) {
-        borderCol = QColor(168, 230, 184, 215);
+        borderCol = NoctaliaTheme::successColor(215);
     } else if (m_kind == UmbrielController::ToastKind::Impact ||
                m_kind == UmbrielController::ToastKind::StickyNote ||
                m_kind == UmbrielController::ToastKind::Prank) {
-        borderCol = QColor(214, 180, 252, 220);
+        borderCol = NoctaliaTheme::primaryColor(220);
     }
 
     p.setBrush(NoctaliaTheme::bgColor(244));

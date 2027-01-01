@@ -88,6 +88,10 @@ public slots:
     void screenshotWindow();
     void screenshotRegion();
     void restoreUmbrielDefaults();
+    void showPrimaryToast(const QString &text, ToastKind kind = ToastKind::Info, int durationMs = 4000);
+    void nudgeAtGlobalPoint(int globalX, int globalY, const QString &toastText,
+                            const QString &outputName, int outX, int outY,
+                            int localX, int localY, int screenW, int screenH);
 
 signals:
     void toastRequested(uint32_t mascotId, const QString &text, ToastKind kind, int durationMs,
@@ -105,6 +109,7 @@ private slots:
     void onFocusStateChanged();
     void onMediaPlayingChanged(bool playing);
     void onPulseTimerExpired();
+    void pollHardwareStatus();
 
 private:
     void loadSettings();
@@ -121,6 +126,7 @@ private:
     QTimer m_pollTimer;
     QTimer m_tilesTimer;
     QTimer m_pulseRestoreTimer;
+    QTimer m_hwTimer;
     QProcess *m_pollProc = nullptr;
     QProcess *m_tilesProc = nullptr;
 
@@ -148,6 +154,10 @@ private:
     QElapsedTimer m_codingCompanionCooldown;
     QElapsedTimer m_codingToastCooldown;
     QElapsedTimer m_splitPrankCooldown;
+    QElapsedTimer m_hotTempCooldown;
+    QElapsedTimer m_lowBatCooldown;
+    int m_lastAcOnline = -1;
+    QString m_cpuThermalPath;
 
     // Persisted settings
     bool m_antiDistraction = true;

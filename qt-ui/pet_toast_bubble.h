@@ -31,6 +31,9 @@ signals:
 protected:
     void paintEvent(QPaintEvent *event) override;
 
+private slots:
+    void applyTheme();
+
 private:
     void positionLayer(const QString &outputName, int outX, int outY,
                        int anchorX, int topY, int screenW, int screenH, bool initialShow);
