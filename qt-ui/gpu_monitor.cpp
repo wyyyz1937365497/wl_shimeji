@@ -162,12 +162,54 @@ bool parseMetricsFromRecord(const QJsonObject &recordObj,
 } // namespace
 
 GpuMonitor::GpuMonitor(QObject *parent) : QObject(parent) {
+    m_nam = new QNetworkAccessManager(this);
     loadSettings();
 
     m_timer.setInterval(20000);
     connect(&m_timer, &QTimer::timeout, this, &GpuMonitor::pollNow);
     m_timer.start();
     QTimer::singleShot(1000, this, &GpuMonitor::pollNow);
+}
+
+void GpuMonitor::resetNetworkManager() {
+    if (m_nam) {
+        m_nam->clearConnectionCache();
+        m_nam->clearAccessCache();
+        m_nam->deleteLater();
+    }
+    m_nam = new QNetworkAccessManager(this);
+}
+
+QNetworkRequest GpuMonitor::makeRequest(const QUrl &url, bool withAuth) const {
+    QNetworkRequest req(url);
+    // Avoid Qt6 HTTP/2 stale connection pool zombies when TUN/Wi-Fi interfaces reset
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    req.setRawHeader("Connection", "close");
+    req.setTransferTimeout(8000);
+    if (withAuth && !m_token.isEmpty()) {
+        req.setRawHeader("Authorization", m_token.toUtf8());
+    }
+    return req;
+}
+
+void GpuMonitor::handleTransientNetworkError(const QString &errStr, const QString &context) {
+    m_inFlight = false;
+    m_consecutiveNetErrors++;
+    // Always rebuild QNetworkAccessManager so dead sockets from TUN rebuilds / sleep are flushed
+    resetNetworkManager();
+
+    const QString status = QStringLiteral("❌ %1：%2").arg(context, errStr);
+    if (m_consecutiveNetErrors < 3 && m_online) {
+        // Brief hiccup (e.g. Clash TUN reload): keep last chart visible & fast-retry in 3s
+        m_statusText = status;
+        QTimer::singleShot(3000, this, &GpuMonitor::pollNow);
+        return;
+    }
+
+    setOfflineWithError(QStringLiteral("网络重连中 (%1)").arg(errStr.left(28)), status);
+    if (m_consecutiveNetErrors == 3) {
+        QTimer::singleShot(4000, this, &GpuMonitor::pollNow);
+    }
 }
 
 bool GpuMonitor::configured() const {
@@ -258,6 +300,8 @@ void GpuMonitor::setConfig(bool enabled, const QString &hubUrl, const QString &e
     m_history.clear();
     m_inFlight = false;
     m_authRetried = false;
+    m_consecutiveNetErrors = 0;
+    resetNetworkManager();
 
     emit configChanged();
 
@@ -316,32 +360,30 @@ void GpuMonitor::pollNow() {
 
 void GpuMonitor::authenticate() {
     const QUrl url(normalizedBaseUrl() + QStringLiteral("/api/collections/users/auth-with-password"));
-    QNetworkRequest req(url);
+    QNetworkRequest req = makeRequest(url, false);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setTransferTimeout(8000);
 
     QJsonObject body;
     body.insert(QStringLiteral("identity"), m_email);
     body.insert(QStringLiteral("password"), m_password);
 
-    QNetworkReply *reply = m_nam.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    QNetworkReply *reply = m_nam->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray data = reply->readAll();
         const QNetworkReply::NetworkError netErr = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray data = reply->isOpen() ? reply->readAll() : QByteArray();
         reply->deleteLater();
 
         if (netErr != QNetworkReply::NoError) {
             if (httpStatus == 400 || httpStatus == 401 || httpStatus == 403) {
                 m_token.clear();
+                m_consecutiveNetErrors = 0;
                 setOfflineWithError(
                     QStringLiteral("Beszel 账号或密码错误"),
                     QStringLiteral("❌ 登录失败（HTTP %1）：请检查 Beszel 邮箱和密码").arg(httpStatus));
             } else {
-                setOfflineWithError(
-                    QString(),
-                    QStringLiteral("❌ 无法连接 Beszel：%1").arg(errStr));
+                handleTransientNetworkError(errStr, QStringLiteral("无法连接 Beszel"));
             }
             return;
         }
@@ -366,16 +408,14 @@ void GpuMonitor::fetchSystems() {
     q.addQueryItem(QStringLiteral("perPage"), QStringLiteral("50"));
     url.setQuery(q);
 
-    QNetworkRequest req(url);
-    req.setRawHeader("Authorization", m_token.toUtf8());
-    req.setTransferTimeout(8000);
+    QNetworkRequest req = makeRequest(url, true);
 
-    QNetworkReply *reply = m_nam.get(req);
+    QNetworkReply *reply = m_nam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray data = reply->readAll();
         const QNetworkReply::NetworkError netErr = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray data = reply->isOpen() ? reply->readAll() : QByteArray();
         reply->deleteLater();
 
         if (httpStatus == 401 || httpStatus == 403) {
@@ -392,9 +432,7 @@ void GpuMonitor::fetchSystems() {
         }
 
         if (netErr != QNetworkReply::NoError) {
-            setOfflineWithError(
-                QString(),
-                QStringLiteral("❌ 拉取客户端列表失败：%1").arg(errStr));
+            handleTransientNetworkError(errStr, QStringLiteral("拉取客户端列表失败"));
             return;
         }
 
@@ -479,26 +517,22 @@ void GpuMonitor::fetchSystems() {
 }
 
 void GpuMonitor::fetchLatestStats(bool filterOneMin, int perPage) {
-    QUrl url(normalizedBaseUrl() + QStringLiteral("/api/collections/system_stats/records"));
-    QUrlQuery q;
     const QString filterExpr = filterOneMin
                                    ? QStringLiteral("(system='%1'&&type='1m')").arg(m_systemId)
                                    : QStringLiteral("(system='%1')").arg(m_systemId);
-    q.addQueryItem(QStringLiteral("filter"), filterExpr);
-    q.addQueryItem(QStringLiteral("sort"), QStringLiteral("-created"));
-    q.addQueryItem(QStringLiteral("perPage"), QString::number(perPage));
-    url.setQuery(q);
+    const QString encodedFilter = QString::fromUtf8(QUrl::toPercentEncoding(filterExpr));
+    const QUrl url(QStringLiteral("%1/api/collections/system_stats/records?filter=%2&sort=-created&perPage=%3")
+                       .arg(normalizedBaseUrl(), encodedFilter)
+                       .arg(perPage));
 
-    QNetworkRequest req(url);
-    req.setRawHeader("Authorization", m_token.toUtf8());
-    req.setTransferTimeout(8000);
+    QNetworkRequest req = makeRequest(url, true);
 
-    QNetworkReply *reply = m_nam.get(req);
+    QNetworkReply *reply = m_nam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, filterOneMin, perPage]() {
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray data = reply->readAll();
         const QNetworkReply::NetworkError netErr = reply->error();
         const QString errStr = reply->errorString();
+        const QByteArray data = reply->isOpen() ? reply->readAll() : QByteArray();
         reply->deleteLater();
 
         if (httpStatus == 401 || httpStatus == 403) {
@@ -515,9 +549,7 @@ void GpuMonitor::fetchLatestStats(bool filterOneMin, int perPage) {
         }
 
         if (netErr != QNetworkReply::NoError) {
-            setOfflineWithError(
-                QString(),
-                QStringLiteral("❌ 拉取监控数据失败：%1").arg(errStr));
+            handleTransientNetworkError(errStr, QStringLiteral("拉取监控数据失败"));
             return;
         }
 
@@ -603,6 +635,7 @@ void GpuMonitor::fetchLatestStats(bool filterOneMin, int perPage) {
         m_lastRecordId = newestId;
 
         m_inFlight = false;
+        m_consecutiveNetErrors = 0;
         const QString nextStatus = QStringLiteral("✅ 已连接 %1 · CPU %2% · 内存 %3% · %4 %5%6% · %7W · 显存 %8/%9 GiB")
                                        .arg(m_hostLabel)
                                        .arg(nextCpuPct)

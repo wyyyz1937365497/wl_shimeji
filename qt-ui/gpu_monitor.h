@@ -79,11 +79,15 @@ private:
     void fetchSystems();
     void fetchLatestStats(bool filterOneMin = true, int perPage = 1);
     void setOfflineWithError(const QString &err, const QString &status);
+    void handleTransientNetworkError(const QString &errStr, const QString &context);
+    void resetNetworkManager();
+    QNetworkRequest makeRequest(const QUrl &url, bool withAuth = false) const;
 
-    QNetworkAccessManager m_nam;
+    QNetworkAccessManager *m_nam = nullptr;
     QTimer m_timer;
     bool m_inFlight = false;
     bool m_authRetried = false;
+    int m_consecutiveNetErrors = 0;
 
     // Config
     bool m_enabled = true;
