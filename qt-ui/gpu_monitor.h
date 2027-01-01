@@ -79,7 +79,8 @@ private:
     void fetchSystems();
     void fetchLatestStats(bool filterOneMin = true, int perPage = 1);
     void setOfflineWithError(const QString &err, const QString &status);
-    void handleTransientNetworkError(const QString &errStr, const QString &context);
+    void handleTransientNetworkError(const QString &errStr, const QString &context,
+                                     int httpStatus = 0, const QByteArray &body = {});
     void resetNetworkManager();
     QNetworkRequest makeRequest(const QUrl &url, bool withAuth = false) const;
 
